@@ -7,11 +7,11 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 ## How it works
 
 1. Type the Makito's **IP address**, **username** (default `admin`) and **password**.
-2. Click **Enable HTTP & Open Web UI**. The app:
+2. Pick a recent IP from the dropdown (the last 5 are remembered) or type a new one, then click **Enable HTTP & Open Web UI**. The app:
    - logs in to the Makito over SSH (port 22)
    - runs `service http start`
    - waits for port 80 to answer, then opens `http://<ip>/` in your browser
-3. When you're done, click **Exit**. The app logs in over SSH again, runs `service http stop`, and closes.
+3. When you're done, click **Disconnect & Disable HTTP**. The app logs in over SSH again and runs `service http stop`. The app stays open so you can do the next unit.
    If you close the window with the X instead, it asks whether to turn HTTP off first.
 
 Everything the device prints shows up in the log box in the window.
@@ -24,7 +24,7 @@ Everything the device prints shows up in the log box in the window.
 
 ## Settings
 
-The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last IP and username, **never the password**). You can edit that file to change:
+The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 5 IPs and the username, **never the password**). You can edit that file to change:
 
 | Key | Default | Meaning |
 |---|---|---|

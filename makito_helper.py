@@ -13,9 +13,10 @@ from PIL import Image
 from makito_ssh import MakitoError, run_commands, wait_for_port
 
 APP_NAME = "Makito Helper"
+MAX_RECENT = 5
 
 DEFAULT_CONFIG = {
-    "last_ip": "",
+    "recent_ips": [],  # most recent first, max MAX_RECENT
     "username": "admin",
     "ssh_port": 22,
     # CLI commands sent after login. Edit makito_helper.json to change them
@@ -45,6 +46,11 @@ def load_config():
             cfg.update(json.load(f))
     except (OSError, ValueError):
         pass
+    # Older versions stored a single "last_ip".
+    if cfg.get("last_ip") and cfg["last_ip"] not in cfg["recent_ips"]:
+        cfg["recent_ips"] = [cfg["last_ip"]] + list(cfg["recent_ips"])
+    cfg.pop("last_ip", None)
+    cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
     return cfg
 
 
@@ -135,11 +141,23 @@ class App:
             e.grid(row=row + 1, column=col, columnspan=colspan, sticky="ew", padx=16)
             return e
 
-        self.ip = tk.StringVar(value=self.cfg.get("last_ip", ""))
+        recent = self.cfg["recent_ips"]
+        self.ip = tk.StringVar(value=recent[0] if recent else "")
         self.user = tk.StringVar(value=self.cfg.get("username", "admin"))
         self.pw = tk.StringVar()
-        ip_entry = field("Makito IP address", 0, 0, colspan=2, textvariable=self.ip,
-                         placeholder_text="e.g. 192.168.1.50")
+        # IP: type a new one or pick one of the last five from the dropdown.
+        ctk.CTkLabel(card, text="Makito IP address  (last %d remembered)" % MAX_RECENT,
+                     text_color=T["muted"], font=(FONT, 12)).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 2))
+        self.ip_box = ctk.CTkComboBox(
+            card, values=recent, variable=self.ip, height=38, corner_radius=3,
+            border_width=1, fg_color=T["input"], border_color=T["border"],
+            button_color=T["border"], button_hover_color=T["accent"],
+            dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
+            dropdown_text_color=T["text"], text_color=T["text"],
+            font=(FONT, 14), dropdown_font=(FONT, 13))
+        self.ip_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16)
+        ip_entry = self.ip_box
         field("Username", 2, 0, textvariable=self.user)
         self.pw_entry = field("Password", 2, 1, textvariable=self.pw, show="\u2022")
         self.show_pw = tk.BooleanVar()
@@ -155,15 +173,15 @@ class App:
         # Buttons
         btns = ctk.CTkFrame(body, fg_color="transparent")
         btns.pack(fill="x", pady=(16, 0))
-        btns.columnconfigure(0, weight=3)
-        btns.columnconfigure(1, weight=1)
+        btns.columnconfigure(0, weight=1, uniform="b")
+        btns.columnconfigure(1, weight=1, uniform="b")
         self.open_btn = ctk.CTkButton(
             btns, text="Enable HTTP & Open Web UI", height=44, corner_radius=2,
             font=(FONT, 14, "bold"), fg_color=T["accent"], hover_color=T["accent_hover"],
             text_color="#FFFFFF", text_color_disabled="#D9D9D9", command=self.on_open)
         self.open_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self.exit_btn = ctk.CTkButton(
-            btns, text="Exit", height=44, corner_radius=2, font=(FONT, 14),
+            btns, text="Disconnect & Disable HTTP", height=44, corner_radius=2, font=(FONT, 14),
             fg_color="transparent", border_width=1, border_color=T["border"],
             hover_color=T["card"], text_color=T["text"], command=self.on_exit)
         self.exit_btn.grid(row=0, column=1, sticky="ew")
@@ -213,6 +231,12 @@ class App:
         self.exit_btn.configure(state=state)
         self.root.configure(cursor="watch" if busy else "")
 
+    def remember_ip(self, ip):
+        recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
+        self.cfg["recent_ips"] = recent[:MAX_RECENT]
+        self.ip_box.configure(values=self.cfg["recent_ips"])
+        self.ip.set(ip)
+
     def inputs(self):
         ip = self.ip.get().strip()
         if not ip:
@@ -245,7 +269,8 @@ class App:
         if not vals:
             return
         ip, user, pw = vals
-        self.cfg["last_ip"], self.cfg["username"] = ip, user
+        self.remember_ip(ip)
+        self.cfg["username"] = user
         save_config(self.cfg)
         url = self.cfg["web_url"].format(ip=ip)
 
@@ -266,16 +291,16 @@ class App:
                 return
             self.log(f"Opening {url}")
             webbrowser.open(url)
-            self.set_status("HTTP is ON. Click Exit when you are done.", "ok")
+            self.set_status("HTTP is ON at %s. Click Disconnect & Disable HTTP when done." % ip, "ok")
 
         self.run_in_background(work, done)
 
-    def turn_off_then_quit(self):
-        ip = self.http_on_ip or self.ip.get().strip()
+    def disable_http(self, quit_after=False):
         vals = self.inputs()
         if not vals:
             return
-        _, user, pw = vals
+        typed_ip, user, pw = vals
+        ip = self.http_on_ip or typed_ip
 
         def work():
             self.set_status(f"Turning HTTP off at {ip} ...")
@@ -284,23 +309,30 @@ class App:
 
         def done(_, err):
             if err:
-                self.set_status("Could not turn HTTP off.", "error")
+                self.set_status("Could not turn HTTP off. See the log.", "error")
                 self.log("ERROR: " + err)
-                if messagebox.askyesno(
-                        APP_NAME,
-                        f"{err}\n\nHTTP may still be ON. Quit anyway?"):
-                    self.root.destroy()
+                if quit_after:
+                    if messagebox.askyesno(
+                            APP_NAME, f"{err}\n\nHTTP may still be ON. Close anyway?"):
+                        self.root.destroy()
+                else:
+                    messagebox.showerror(APP_NAME, err)
                 return
             self.http_on_ip = None
-            self.log("HTTP is OFF.")
-            self.root.destroy()
+            self.remember_ip(ip)
+            save_config(self.cfg)
+            self.log(f"HTTP is OFF at {ip}. Disconnected.")
+            self.set_status(f"HTTP is OFF at {ip}. Disconnected.", "idle")
+            if quit_after:
+                self.root.destroy()
 
         self.run_in_background(work, done)
 
     def on_exit(self):
+        """Disconnect & Disable HTTP button - the app stays open."""
         if self.busy:
             return
-        self.turn_off_then_quit()
+        self.disable_http(quit_after=False)
 
     def on_close(self):
         """Window X button: offer to turn HTTP off if we turned it on."""
@@ -310,11 +342,12 @@ class App:
             self.root.destroy()
             return
         ans = messagebox.askyesnocancel(
-            APP_NAME, f"Turn HTTP off on {self.http_on_ip} before closing?")
+            APP_NAME, f"HTTP is still ON at {self.http_on_ip}.\n\n"
+                      "Turn it off before closing?")
         if ans is None:
             return
         if ans:
-            self.turn_off_then_quit()
+            self.disable_http(quit_after=True)
         else:
             self.root.destroy()
 
