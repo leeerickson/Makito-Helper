@@ -85,7 +85,7 @@ class App:
         btns.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 6))
         btns.columnconfigure(0, weight=1)
         btns.columnconfigure(1, weight=1)
-        self.open_btn = ttk.Button(btns, text="Enable HTTP && Open Web UI",
+        self.open_btn = ttk.Button(btns, text="Enable HTTP & Open Web UI",
                                    command=self.on_open)
         self.open_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.exit_btn = ttk.Button(btns, text="Exit", command=self.on_exit)
