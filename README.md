@@ -2,6 +2,8 @@
 
 A small Windows app that turns on the web interface of a Haivision Makito, opens it, and turns it off again when you're done.
 
+![Makito Helper window](release/screenshot.png)
+
 ## How it works
 
 1. Type the Makito's **IP address**, **username** (default `admin`) and **password**.
