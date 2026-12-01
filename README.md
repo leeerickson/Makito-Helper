@@ -14,7 +14,8 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
    - looks up the device's DNS name and remembers it (shown in the recent list)
    - waits up to 60 s for the web server to answer, then opens `http://<ip>/` in your browser
    - **stays logged in** while HTTP is on (the Makito web server can stop when the SSH session that started it closes, just like closing a PuTTY window)
-3. When you're done, click **Disconnect & Disable HTTP**. The app uses the open SSH session (or logs in again if it dropped), runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
+   Repeat for more devices - each one you enable gets its own row in **Active Devices** (with its own SSH session and auto-off countdown), and they don't wait for each other.
+3. When you're done, click **Disable** on a device's row (or **Disconnect & Disable HTTP** for the device in the form, or **Disable All**). The app uses the open SSH session (or logs in again if it dropped), runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
 
 Other controls:
 
@@ -24,14 +25,15 @@ Other controls:
 | **Remember password** | Saves each device's password in Windows Credential Manager (under "MakitoHelper"), never in the settings file. Untick to delete all saved passwords. |
 | **Check All Devices** | Checks HTTP on all saved devices at once and warns if any were left on. |
 | **Check Status** | Checks from your PC whether HTTP (port 80) and SSH answer. Changes nothing on the device. |
-| **Reopen Web Page** | Opens the web page again without logging in to the Makito. |
+| **Active Devices** | One row per device with HTTP on: status dot, auto-off countdown, **Open** (reopen its web page) and **Disable**. Click a device's name to load it into the form. |
+| **Disable All** | Turns HTTP off on every active device at once. |
 | **✕** next to the IP | Removes that IP from the recent list. |
 
-If you close the window while the web interface is on, the app asks whether to turn it off first.
+If you close the window while devices are active, the app asks whether to turn them all off first.
 
 The **Device Info** section shows the model, part number, serial number and firmware read from the selected device (saved from the last connect). The **Activity Log** section shows everything the device prints; it starts collapsed and opens automatically on an error. Click either heading to expand or collapse it.
 
-Everything the device prints shows up in the activity log. The log is also saved to `logs\MakitoHelper_YYYY-MM-DD.log` next to the exe, including which Windows user enabled or disabled HTTP on which device and when.
+Everything the devices print shows up in the activity log, each line tagged with the device's nickname, DNS name or IP. The log is also saved to `logs\MakitoHelper_YYYY-MM-DD.log` next to the exe, including which Windows user enabled or disabled HTTP on which device and when.
 
 ## Getting the .exe
 

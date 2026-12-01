@@ -153,11 +153,14 @@ class App:
     def __init__(self, root):
         self.root = root
         self.cfg = load_config()
-        # Set while the web UI is on: {"ip", "dns", "user", "pw"}.
-        # The password is kept in memory only, so the auto-off timer can log in.
-        self.session = None
-        self.deadline = None      # time.time() when auto-off fires
-        self.busy = False
+        # Devices with HTTP on (or being switched), by IP. Each has its own SSH
+        # session, auto-off deadline and row in the Active Devices list:
+        # {"ip", "dns", "user", "pw", "ssh", "ssh_lost", "deadline", "state", "row"}
+        # state: "starting" | "on" | "stopping". Passwords stay in memory only.
+        self.active = {}
+        self.busy = False         # only the status checks block the window
+        self.closing = False      # turning everything off before closing
+        self.log_lock = threading.Lock()
         T = THEME
 
         root.title(APP_NAME)
@@ -311,10 +314,11 @@ class App:
             row2, text="Check All Devices", height=34, font=(FONT, 13),
             command=self.on_check_all, **secondary)
         self.all_btn.grid(row=0, column=1, sticky="ew", padx=6)
-        self.reopen_btn = ctk.CTkButton(
-            row2, text="Reopen Web Page", height=34, font=(FONT, 13),
-            command=self.on_reopen, **secondary)
-        self.reopen_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+        self.all_off_btn = ctk.CTkButton(
+            row2, text="Disable All", height=34, font=(FONT, 13),
+            command=self.on_disable_all, **secondary)
+        self.all_off_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+        self.secondary = secondary
 
         # ---- Status line ----
         st = ctk.CTkFrame(body, fg_color="transparent")
@@ -326,6 +330,16 @@ class App:
         ctk.CTkLabel(st, textvariable=self.status, text_color=T["text"],
                      font=(FONT, 13), anchor="w", justify="left").pack(
             side="left", padx=(6, 0), fill="x", expand=True)
+
+        # ---- Active devices: one row per unit with HTTP on ----
+        self.active_title = ctk.CTkLabel(body, text="", text_color=T["muted"],
+                                         font=(FONT, 11, "bold"), anchor="w")
+        self.active_title.pack(fill="x", pady=(10, 2))
+        self.active_frame = ctk.CTkFrame(body, fg_color=T["card"], corner_radius=6)
+        self.active_frame.pack(fill="x")
+        self.active_empty = ctk.CTkLabel(self.active_frame, text="No devices have HTTP on.",
+                                         text_color=T["muted"], font=(FONT, 12), anchor="w")
+        self.update_active_title()
 
         # ---- Collapsible sections: Device Info and Activity Log ----
         box = dict(corner_radius=4, border_width=1, border_color=T["border"],
@@ -350,8 +364,15 @@ class App:
         self.tick()
 
     # ---- helpers -------------------------------------------------------
-    def log(self, msg):
-        self.logfile.write(msg)  # dated file in logs/ next to the exe
+    def short_name(self, ip):
+        """Nickname, else DNS name, else IP - used to prefix log lines."""
+        return self.cfg["nicknames"].get(ip) or self.cfg["names"].get(ip) or ip
+
+    def log(self, msg, ip=None):
+        if ip:
+            msg = f"[{self.short_name(ip)}] {msg}"
+        with self.log_lock:
+            self.logfile.write(msg)  # dated file in logs/ next to the exe
 
         def append():
             self.log_box.configure(state="normal")
@@ -360,21 +381,22 @@ class App:
             self.log_box.configure(state="disabled")
         self.root.after(0, append)
 
+    def dev_log(self, ip):
+        """A log function for one device (passed to the SSH code)."""
+        return lambda m: self.log(m, ip)
+
     def on_section_toggled(self, key, is_open):
         self.cfg[key] = is_open
         save_config(self.cfg)
         self.fit_height()
 
     def fit_height(self):
-        """Grow/shrink the window to fit the open sections."""
+        """Grow/shrink the window to fit its contents."""
         self.root.update_idletasks()
         h = self.root.winfo_reqheight()
-        try:
-            h = self.root._reverse_window_scaling(h)  # CustomTkinter DPI scaling
-        except Exception:
-            pass
         w = self.root.winfo_width()
-        try:
+        try:  # CustomTkinter DPI scaling
+            h = self.root._reverse_window_scaling(h)
             w = self.root._reverse_window_scaling(w)
         except Exception:
             pass
@@ -389,7 +411,7 @@ class App:
         info = self.cfg["device_info"].get(ip)
         if info:
             text = "\n".join(info["lines"]) + f"\n\n(read {info['time']})"
-            title = f"DEVICE INFO  \u2014  {self.label_for(ip)}"
+            title = f"DEVICE INFO  —  {self.label_for(ip)}"
         elif ip:
             text = "No device info yet - it is read when you click Enable HTTP."
             title = "DEVICE INFO"
@@ -409,12 +431,11 @@ class App:
         self.root.after(0, apply)
 
     def refresh_buttons(self):
-        normal = "disabled" if self.busy else "normal"
-        for b in (self.open_btn, self.off_btn, self.status_btn, self.all_btn,
-                  self.remove_btn):
-            b.configure(state=normal)
-        self.reopen_btn.configure(
-            state="normal" if (self.session and not self.busy) else "disabled")
+        checks = "disabled" if self.busy else "normal"
+        for b in (self.status_btn, self.all_btn):
+            b.configure(state=checks)
+        any_on = any(d["state"] == "on" for d in self.active.values())
+        self.all_off_btn.configure(state="normal" if any_on else "disabled")
 
     def set_busy(self, busy):
         self.busy = busy
@@ -426,13 +447,19 @@ class App:
         parts = self.ip.get().split()
         return parts[0] if parts else ""
 
+    def find_active(self, host):
+        """The active device matching an IP or DNS name, or None."""
+        if host in self.active:
+            return self.active[host]
+        return next((d for d in self.active.values() if d["dns"] and d["dns"] == host), None)
+
     def recent_display(self):
         """Dropdown entries: "IP — nickname — dns-name" so techs recognise the device."""
         out = []
         for ip in self.cfg["recent_ips"]:
             parts = [ip] + [x for x in (self.cfg["nicknames"].get(ip),
                                         self.cfg["names"].get(ip)) if x]
-            out.append("   \u2014   ".join(parts))
+            out.append("   —   ".join(parts))
         return out
 
     def on_pick_recent(self, choice):
@@ -483,6 +510,8 @@ class App:
             self.set_nickname(ip, self.nick.get())
             self.ip_box.configure(values=self.recent_display())
             save_config(self.cfg)
+            if ip in self.active:
+                self.update_row(ip)
 
     def set_nickname(self, ip, nick):
         nick = nick.strip()
@@ -502,13 +531,14 @@ class App:
     def on_options_changed(self):
         self.cfg["auto_off"] = self.auto_off.get()
         save_config(self.cfg)
-        if self.session:  # restart the countdown with the new setting
-            self.start_timer()
+        for d in self.active.values():  # restart every countdown with the new setting
+            if d["state"] == "on":
+                d["deadline"] = self.new_deadline()
 
     def remember(self, ip, user, dns=None, pw=None, nick=None):
         """Save a device after a successful login: list order, names, user, password."""
         recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
-        dropped = recent[MAX_RECENT:]
+        dropped = [x for x in recent[MAX_RECENT:] if x not in self.active]
         self.cfg["recent_ips"] = recent[:MAX_RECENT]
         self.cfg["users"][ip] = user
         if dns:
@@ -519,13 +549,13 @@ class App:
             self.set_nickname(ip, nick)
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
-        keep = self.cfg["recent_ips"]
+        keep = set(self.cfg["recent_ips"]) | set(self.active)
         for key in ("users", "names", "nicknames", "device_info"):
             self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
         if pw and self.remember_pw.get():
             if not win_extras.save_password(ip, user, pw):
-                self.log("(could not save the password to Windows Credential Manager)")
+                self.log("(could not save the password to Windows Credential Manager)", ip)
         self.ip_box.configure(values=self.recent_display())
         save_config(self.cfg)
 
@@ -537,8 +567,9 @@ class App:
             return
         win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
         self.cfg["recent_ips"].remove(ip)
-        for key in ("users", "names", "nicknames", "device_info"):
-            self.cfg[key].pop(ip, None)
+        if ip not in self.active:
+            for key in ("users", "names", "nicknames", "device_info"):
+                self.cfg[key].pop(ip, None)
         save_config(self.cfg)
         self.ip_box.configure(values=self.recent_display())
         self.ip.set(self.cfg["recent_ips"][0] if self.cfg["recent_ips"] else "")
@@ -550,7 +581,7 @@ class App:
         nick = self.cfg["nicknames"].get(ip, "")
         if not nick and threading.current_thread() is threading.main_thread():
             nick = self.nick.get().strip() if self.host() == ip else ""
-        name = " \u2014 ".join(x for x in (nick, dns) if x)
+        name = " — ".join(x for x in (nick, dns) if x)
         return f"{name} ({ip})" if name else ip
 
     def mode(self):
@@ -558,19 +589,18 @@ class App:
         c = self.cfg
         return c["http_on_commands"], c["http_off_commands"], c["web_url"], 80, "HTTP"
 
-    def inputs(self):
+    def inputs(self, need_pw=True):
         ip = self.host()
         if not ip:
             messagebox.showwarning(APP_NAME, "Please enter the Makito IP address.")
             return None
-        if not self.pw.get():
+        if need_pw and not self.pw.get():
             messagebox.showwarning(APP_NAME, "Please enter the password.")
             return None
         return ip, self.user.get().strip() or "admin", self.pw.get()
 
-    def run_in_background(self, work, done):
-        self.set_busy(True)
-
+    def in_thread(self, work, done):
+        """Run work() in the background, then done(result, error) in the UI thread."""
         def target():
             try:
                 result, err = work(), None
@@ -578,68 +608,156 @@ class App:
                 result, err = None, str(exc)
             except Exception as exc:  # unexpected - still report it
                 result, err = None, f"Unexpected error: {exc}"
-            self.root.after(0, lambda: (self.set_busy(False), done(result, err)))
+            self.root.after(0, lambda: done(result, err))
 
         threading.Thread(target=target, daemon=True).start()
 
-    # ---- auto-off timer ------------------------------------------------
-    def start_timer(self):
-        minutes = AUTO_OFF_CHOICES.get(self.auto_off.get(), 0)
-        self.deadline = time.time() + minutes * 60 if minutes else None
-        if self.session:
-            self.show_on_status()
+    def run_in_background(self, work, done):
+        """Like in_thread, but blocks the check buttons while it runs."""
+        self.set_busy(True)
+        self.in_thread(work, lambda r, e: (self.set_busy(False), done(r, e)))
 
-    def show_on_status(self):
-        s = self.session
-        name = self.mode()[4]
-        msg = f"{name} is ON at {self.label_for(s['ip'], s['dns'])}."
-        if self.deadline:
-            left = max(0, int(self.deadline - time.time()))
-            msg += f"  Auto-off in {left // 60}:{left % 60:02d}"
-        self.set_status(msg, "ok")
+    # ---- active devices list -------------------------------------------
+    def update_active_title(self):
+        self.active_title.configure(
+            text=f"ACTIVE DEVICES  ({len(self.active)})" if self.active else "ACTIVE DEVICES")
+        if self.active:
+            self.active_empty.pack_forget()
+        else:
+            self.active_empty.pack(fill="x", padx=14, pady=10)
+
+    def add_row(self, ip):
+        T, d = THEME, self.active[ip]
+        row = ctk.CTkFrame(self.active_frame, fg_color="transparent")
+        row.pack(fill="x", padx=10, pady=4)
+        row.columnconfigure(1, weight=1)
+        small = dict(self.secondary, height=26, font=(FONT, 12))
+        w = {
+            "frame": row,
+            "dot": ctk.CTkLabel(row, text="●", font=(FONT, 15), width=16),
+            "name": ctk.CTkButton(row, text="", anchor="w", height=26, corner_radius=2,
+                                  fg_color="transparent", hover_color=T["border"],
+                                  text_color=T["text"], font=(FONT, 12),
+                                  command=lambda: self.ip.set(ip)),
+            "timer": ctk.CTkLabel(row, text="", text_color=T["muted"], font=(FONT, 12),
+                                  width=110, anchor="e"),
+            "open": ctk.CTkButton(row, text="Open", width=60,
+                                  command=lambda: self.open_browser(ip), **small),
+            "off": ctk.CTkButton(row, text="Disable", width=72,
+                                 command=lambda: self.disable_device(ip), **small),
+        }
+        w["dot"].grid(row=0, column=0)
+        w["name"].grid(row=0, column=1, sticky="ew", padx=(4, 6))
+        w["timer"].grid(row=0, column=2, padx=(0, 8))
+        w["open"].grid(row=0, column=3, padx=(0, 6))
+        w["off"].grid(row=0, column=4)
+        d["row"] = w
+        self.update_row(ip)
+        self.update_active_title()
+        self.fit_height()
+
+    def remove_row(self, ip):
+        d = self.active.pop(ip, None)
+        if d and d.get("row"):
+            d["row"]["frame"].destroy()
+        self.update_active_title()
+        self.refresh_buttons()
+        self.fit_height()
+
+    def update_row(self, ip):
+        d = self.active.get(ip)
+        if not d or not d.get("row"):
+            return
+        w, T = d["row"], THEME
+        w["name"].configure(text=self.label_for(ip, d["dns"]))
+        state = d["state"]
+        color = {"starting": T["busy"], "stopping": T["busy"], "on": T["ok"]}[state]
+        if state == "on" and d.get("error"):
+            color = T["error"]
+        w["dot"].configure(text_color=color)
+        if state == "starting":
+            timer = "turning on..."
+        elif state == "stopping":
+            timer = "turning off..."
+        elif d["deadline"]:
+            left = max(0, int(d["deadline"] - time.time()))
+            timer = f"Auto-off {left // 60}:{left % 60:02d}"
+        else:
+            timer = "HTTP on"
+        w["timer"].configure(text=timer)
+        ready = "normal" if state == "on" else "disabled"
+        w["open"].configure(state=ready)
+        w["off"].configure(state=ready)
+
+    # ---- auto-off timer ------------------------------------------------
+    def new_deadline(self):
+        minutes = AUTO_OFF_CHOICES.get(self.auto_off.get(), 0)
+        return time.time() + minutes * 60 if minutes else None
 
     def tick(self):
-        """Runs every second: updates the countdown and fires auto-off."""
-        if self.session and not self.busy:
-            ssh = self.session.get("ssh")
-            if ssh and not self.session["ssh_lost"] and not ssh.alive():
-                self.session["ssh_lost"] = True
-                self.log("WARNING: the SSH session to the Makito closed. The web page "
-                         "may stop working. Disconnect will log in again to turn HTTP off.")
-            if self.deadline and time.time() >= self.deadline:
-                self.deadline = None
-                self.log("Auto-off timer reached - turning the web interface off.")
-                self.disable(use_session=True, auto=True)
+        """Runs every second: countdowns, dropped sessions, auto-off."""
+        for ip, d in list(self.active.items()):
+            if d["state"] != "on":
+                continue
+            ssh = d.get("ssh")
+            if ssh and not d["ssh_lost"] and not ssh.alive():
+                d["ssh_lost"] = True
+                self.log("WARNING: the SSH session closed. The web page may stop working. "
+                         "Disable will log in again to turn HTTP off.", ip)
+            if d["deadline"] and time.time() >= d["deadline"]:
+                d["deadline"] = None
+                self.log("Auto-off timer reached - turning the web interface off.", ip)
+                self.disable_device(ip, auto=True)
             else:
-                self.show_on_status()
+                self.update_row(ip)
         self.root.after(1000, self.tick)
 
-    # ---- actions -------------------------------------------------------
+    # ---- enable --------------------------------------------------------
     def on_open(self):
-        if self.busy:
-            return
         vals = self.inputs()
         if not vals:
             return
         host, user, pw = vals
-        if self.session and host not in (self.session["ip"], self.session["dns"]):
-            messagebox.showinfo(
-                APP_NAME, "The web interface is still ON at "
-                          f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
-                          "Click Disconnect & Disable HTTP for that unit first.")
-            self.ip.set(self.session["ip"])
-            return
-        on_cmds, _, _, port, name = self.mode()
         nick = self.nick.get()
+        d = self.find_active(host)
+        if d:  # already on (or in progress) - just reopen the page
+            if d["state"] == "on":
+                self.open_browser(d["ip"])
+            return
+        self.set_status(f"Looking up {host} ...")
+
+        def resolve():
+            ip = resolve_ip(host)
+            return ip, (host if host != ip else reverse_dns(ip))
+
+        def resolved(res, err):
+            if err:
+                self.fail(err)
+                return
+            ip, dns = res
+            if ip in self.active:
+                if self.active[ip]["state"] == "on":
+                    self.open_browser(ip)
+                return
+            if nick.strip() and ip not in self.cfg["nicknames"]:
+                self.set_nickname(ip, nick)
+            self.active[ip] = {"ip": ip, "dns": dns, "user": user, "pw": pw, "ssh": None,
+                               "ssh_lost": False, "deadline": None, "state": "starting"}
+            self.add_row(ip)
+            self.enable_device(ip, dns, user, pw, nick)
+
+        self.in_thread(resolve, resolved)
+
+    def enable_device(self, ip, dns, user, pw, nick):
+        on_cmds, _, _, port, name = self.mode()
+        log = self.dev_log(ip)
 
         def work():
-            ip = resolve_ip(host)
-            dns = host if host != ip else reverse_dns(ip)
-            self.log(f"DNS name for {ip}: {dns}" if dns else f"No DNS name for {ip}.")
+            log(f"DNS name: {dns}" if dns else "No DNS name.")
             self.set_status(f"Turning {name} on at {self.label_for(ip, dns)} ...")
             # Stay logged in while HTTP is on: the Makito web server can stop
             # when the SSH session that started it closes (PuTTY left open works).
-            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=self.log)
+            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=log)
             lines = []
             try:
                 info_cmd = (self.cfg.get("info_command") or "").strip()
@@ -648,84 +766,126 @@ class App:
                         info = ssh.run([info_cmd], check_errors=False, show=False)
                         lines = device_info_lines(info)
                         if lines:
-                            self.log("Device info:\n    " + "\n    ".join(lines))
+                            log("Device info:\n    " + "\n    ".join(lines))
                     except Exception as exc:
-                        self.log(f"(could not read device info: {exc})")
+                        log(f"(could not read device info: {exc})")
                 ssh.run(on_cmds)
-                self.set_status(f"Waiting for the web server (port {port}) - up to 60 s ...")
+                log(f"Waiting for the web server (port {port}) - up to 60 s ...")
                 t0 = time.time()
                 up = wait_for_port(ip, port, timeout=60)
             except Exception:
                 ssh.close()
                 raise
             if up:
-                self.log(f"Port {port} answered after {time.time() - t0:.0f} s. "
-                         "Staying logged in until you disconnect.")
+                log(f"Port {port} answered after {time.time() - t0:.0f} s. "
+                    "Staying logged in until you disable it.")
             else:
-                self.log(f"Port {port} did not answer within 60 s.")
-            return ip, dns, up, ssh, lines
+                log(f"Port {port} did not answer within 60 s.")
+            return up, ssh, lines
 
         def done(res, err):
             if err:
-                self.set_status("Failed. See the log for details.", "error")
-                self.log("ERROR: " + err)
-                self.show_log()
-                messagebox.showerror(APP_NAME, err)
+                self.remove_row(ip)
+                self.fail(err, ip)
                 return
-            ip, dns, up, ssh, lines = res
+            up, ssh, lines = res
             if lines:
                 self.cfg["device_info"][ip] = {"lines": lines,
                                                "time": time.strftime("%Y-%m-%d %H:%M")}
-            self.remember(ip, user, dns, pw, nick)
-            self.show_device_info(ip)
-            self.log(f"{name} ENABLED on {self.label_for(ip, dns)} by {win_extras.who()}")
-            self.ip.set(ip)
-            # The device said it started, so track it (Disconnect / auto-off work).
-            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw,
-                            "ssh": ssh, "ssh_lost": False}
-            self.start_timer()
+            self.remember(ip, user, dns, pw, nick if self.host() in (ip, dns) else None)
+            if self.host() in (ip, dns):
+                self.ip.set(ip)
+                self.show_device_info(ip)
+            log(f"{name} ENABLED by {win_extras.who()}")
+            d = self.active[ip]
+            # The device said it started, so track it (Disable / auto-off work).
+            d.update(ssh=ssh, state="on", deadline=self.new_deadline())
+            if self.closing:  # window is closing - turn it straight back off
+                self.disable_device(ip)
+                return
+            self.update_row(ip)
+            self.update_active_title()
             self.refresh_buttons()
             if up:
-                self.open_browser()
+                self.set_status(f"{name} is ON at {self.label_for(ip, dns)}.", "ok")
+                self.open_browser(ip)
                 return
-            self.set_status(f"{name} started but the web page is not answering.", "error")
+            d["error"] = True
+            self.update_row(ip)
+            self.set_status(f"{name} started on {self.label_for(ip, dns)} but the web page "
+                            "is not answering.", "error")
             messagebox.showwarning(
-                APP_NAME, "The Makito reported that HTTP started, but nothing answered on "
-                          f"port {port} within 60 seconds.\n\nTry Reopen Web Page in a "
-                          "minute. If it still fails, send the activity log to whoever "
-                          "maintains this app.")
+                APP_NAME, f"{self.label_for(ip, dns)}\n\nThe Makito reported that HTTP "
+                          f"started, but nothing answered on port {port} within 60 seconds."
+                          "\n\nTry Open in a minute. If it still fails, send the activity "
+                          "log to whoever maintains this app.")
 
-        self.run_in_background(work, done)
+        self.in_thread(work, done)
 
-    def open_browser(self):
+    def open_browser(self, ip):
         """Open the web UI by IP address."""
-        ip = self.session["ip"]
         url = self.mode()[2].format(ip=ip)
-        self.log(f"Opening {url}")
+        self.log(f"Opening {url}", ip)
         webbrowser.open(url)
 
-    def disable(self, use_session=False, quit_after=False, auto=False):
-        if use_session and self.session:
-            s = self.session
-            ip, user, pw = s["ip"], s["user"], s["pw"]
-        else:
-            vals = self.inputs()
-            if not vals:
-                return
-            ip, user, pw = vals  # may be a DNS name; resolved below
-            # If we turned it on this session, turn off the same device/mode.
-            if self.session:
-                ip = self.session["ip"]
-        _, off_cmds, _, port, name = self.mode()
+    def fail(self, err, ip=None):
+        self.set_status("Failed. See the log for details.", "error")
+        self.log("ERROR: " + err, ip)
+        self.show_log()
+        where = f"{self.label_for(ip)}\n\n" if ip else ""
+        messagebox.showerror(APP_NAME, where + err)
 
-        held = self.session.get("ssh") if self.session else None
+    # ---- disable -------------------------------------------------------
+    def on_disable(self):
+        """Disconnect & Disable HTTP for the device in the form."""
+        host = self.host()
+        d = self.find_active(host) if host else None
+        if d:
+            if d["state"] == "on":
+                self.disable_device(d["ip"])
+            return
+        # Not enabled from this app (e.g. left on by someone else): log in fresh.
+        vals = self.inputs()
+        if not vals:
+            return
+        host, user, pw = vals
+
+        def resolve():
+            return resolve_ip(host)
+
+        def resolved(ip, err):
+            if err:
+                self.fail(err)
+            elif ip in self.active:
+                if self.active[ip]["state"] == "on":
+                    self.disable_device(ip)
+            else:
+                self.disable_device(ip, user=user, pw=pw)
+
+        self.in_thread(resolve, resolved)
+
+    def on_disable_all(self):
+        for ip, d in list(self.active.items()):
+            if d["state"] == "on":
+                self.disable_device(ip)
+
+    def disable_device(self, ip, auto=False, user=None, pw=None):
+        """Turn HTTP off on one device, using its open SSH session if there is one."""
+        _, off_cmds, _, port, name = self.mode()
+        d = self.active.get(ip)
+        if d:
+            user, pw, held = d["user"], d["pw"], d["ssh"]
+            d["state"] = "stopping"
+            self.update_row(ip)
+            self.refresh_buttons()
+        else:
+            held = None
+        log = self.dev_log(ip)
 
         def work():
-            nonlocal ip
-            ip = resolve_ip(ip)
-            self.set_status(f"Turning {name} off at {ip} ...")
+            self.set_status(f"Turning {name} off at {self.label_for(ip)} ...")
             if held and held.alive():
-                self.log("Using the open SSH session.")
+                log("Using the open SSH session.")
                 try:
                     held.run(off_cmds)
                 finally:
@@ -733,55 +893,48 @@ class App:
             else:
                 if held:
                     held.close(quiet=True)
-                run_commands(ip, user, pw, off_cmds,
-                             port=int(self.cfg["ssh_port"]), log=self.log)
-            self.set_status(f"Checking that {name} is off ...")
+                run_commands(ip, user, pw, off_cmds, port=int(self.cfg["ssh_port"]), log=log)
             if not wait_for_port_closed(ip, port, timeout=20):
                 raise MakitoError(
                     f"The off command was sent, but {name} (port {port}) on {ip} "
                     "is still answering.\nCheck the log for what the device replied.")
 
         def done(_, err):
-            if err:
-                self.set_status(f"Could not turn {name} off. See the log.", "error")
-                self.log("ERROR: " + err)
-                self.show_log()
-                if quit_after:
-                    if messagebox.askyesno(
-                            APP_NAME, f"{err}\n\n{name} may still be ON. Close anyway?"):
-                        self.root.destroy()
-                elif auto:
-                    self.deadline = time.time() + 60  # auto-off: retry in a minute
-                    self.log("Auto-off will try again in 1 minute.")
-                    win_extras.notify(APP_NAME, f"Auto-off could NOT turn {name} off on "
-                                                f"{self.label_for(ip)}. Retrying in 1 minute.")
-                else:
-                    messagebox.showerror(APP_NAME, err)
-                return
-            self.session = None
-            self.deadline = None
-            self.remember(ip, user, self.cfg["names"].get(ip), pw)
             where = self.label_for(ip)
-            self.log(f"{name} is OFF at {where} (port {port} closed). Disconnected.")
-            self.log(f"{name} DISABLED on {where} "
-                     f"{'by auto-off timer' if auto else 'by ' + win_extras.who()}")
+            if err:
+                self.set_status(f"Could not turn {name} off at {where}. See the log.", "error")
+                log("ERROR: " + err)
+                self.show_log()
+                if ip in self.active:  # still on: keep the row, mark it red
+                    d = self.active[ip]
+                    d.update(state="on", ssh=None, error=True)
+                    if auto:
+                        d["deadline"] = time.time() + 60  # retry in a minute
+                        log("Auto-off will try again in 1 minute.")
+                    self.update_row(ip)
+                    self.refresh_buttons()
+                if auto:
+                    win_extras.notify(APP_NAME, f"Auto-off could NOT turn {name} off on "
+                                                f"{where}. Retrying in 1 minute.")
+                elif not self.closing:
+                    messagebox.showerror(APP_NAME, f"{where}\n\n{err}")
+                self.check_close_done()
+                return
+            self.remove_row(ip)
+            self.remember(ip, user, self.cfg["names"].get(ip), pw)
+            log(f"{name} is OFF (port {port} closed). Logged out.")
+            log(f"{name} DISABLED {'by auto-off timer' if auto else 'by ' + win_extras.who()}")
             if auto:
                 win_extras.notify(APP_NAME, f"Auto-off turned {name} off on {where}. "
                                             "The web page will no longer load.")
-            self.set_status(f"{name} is OFF at {where}. Disconnected.", "idle")
-            self.refresh_buttons()
-            if quit_after:
-                self.root.destroy()
+            self.set_status(f"{name} is OFF at {where}.", "idle")
+            self.check_close_done()
 
-        self.run_in_background(work, done)
+        self.in_thread(work, done)
 
-    def on_disable(self):
-        """Disconnect & Disable HTTP button - the app stays open."""
-        if not self.busy:
-            self.disable()
-
+    # ---- checks --------------------------------------------------------
     def on_check_status(self):
-        """Checks from this PC which web ports answer. Changes nothing."""
+        """Checks from this PC which ports answer on the device in the form."""
         if self.busy:
             return
         host = self.host()
@@ -795,8 +948,6 @@ class App:
             nonlocal ip
             ip = resolve_ip(host)
             self.set_status(f"Checking {ip} ...")
-            dns = host if host != ip else reverse_dns(ip)
-            self.log(f"Status {ip}: DNS name {dns}" if dns else f"Status {ip}: no DNS name")
             return {p: port_open(ip, p) for p in (ssh_port, 80)}
 
         def done(res, err):
@@ -808,15 +959,12 @@ class App:
             onoff = lambda b: "ON" if b else "OFF"
             if not any(res.values()):
                 msg = unreachable_message(ip, ssh_port).replace("\n", " ")
-                self.log(f"Status {ip}: {msg}")
-                self.set_status(f"{ip} is not reachable.", "error")
+                self.log(f"Status: {msg}", ip)
+                self.set_status(f"{self.label_for(ip)} is not reachable.", "error")
                 return
-            self.log(f"Status {ip}:  HTTP {onoff(res[80])}   SSH {onoff(res[ssh_port])}")
-            if self.session and self.session["ip"] == ip:
-                self.show_on_status()
-            else:
-                self.set_status(f"{ip}:  HTTP is {onoff(res[80])}",
-                                "ok" if res[80] else "idle")
+            self.log(f"Status:  HTTP {onoff(res[80])}   SSH {onoff(res[ssh_port])}", ip)
+            self.set_status(f"{self.label_for(ip)}:  HTTP is {onoff(res[80])}",
+                            "ok" if res[80] else "idle")
 
         self.run_in_background(work, done)
 
@@ -824,7 +972,7 @@ class App:
         """Check HTTP on every saved device at once, to catch units left open."""
         if self.busy:
             return
-        ips = list(self.cfg["recent_ips"])
+        ips = list(dict.fromkeys(self.cfg["recent_ips"] + list(self.active)))
         if not ips:
             messagebox.showinfo(APP_NAME, "No saved devices yet.")
             return
@@ -846,44 +994,65 @@ class App:
             self.log(f"Status of all {len(res)} saved devices:")
             left_on, unreachable = [], []
             for ip, http, ssh in res:
-                state = "HTTP ON" if http else ("HTTP off" if ssh else "not reachable")
-                self.log(f"    {state:<14} {self.label_for(ip)}")
                 if http:
+                    state = "HTTP ON (this app)" if ip in self.active else "HTTP ON"
+                else:
+                    state = "HTTP off" if ssh else "not reachable"
+                self.log(f"    {state:<19} {self.label_for(ip)}")
+                if http and ip not in self.active:
                     left_on.append(self.label_for(ip))
-                elif not ssh:
+                elif not http and not ssh:
                     unreachable.append(ip)
             if left_on:
-                self.set_status(f"{len(left_on)} of {len(res)} devices have HTTP ON.", "error")
-                messagebox.showwarning(APP_NAME, "HTTP is ON on:\n\n" + "\n".join(left_on))
+                self.set_status(f"{len(left_on)} device(s) were left with HTTP ON.", "error")
+                messagebox.showwarning(
+                    APP_NAME, "HTTP is ON (not turned on by this app) on:\n\n"
+                              + "\n".join(left_on)
+                              + "\n\nPick one and click Disconnect & Disable HTTP to turn it off.")
             else:
                 extra = f" ({len(unreachable)} not reachable)" if unreachable else ""
-                self.set_status(f"HTTP is off on all reachable devices{extra}.", "idle")
+                self.set_status(f"No devices were left with HTTP on{extra}.", "idle")
 
         self.run_in_background(work, done)
 
-    def on_reopen(self):
-        if self.session:
-            self.open_browser()
-
+    # ---- closing -------------------------------------------------------
     def on_close(self):
-        """Window X button: offer to turn the web interface off if we turned it on."""
-        if self.busy:
+        """Window X button: offer to turn HTTP off on every active device."""
+        if self.closing:
             return
-        if self.session is None:
+        if not self.active:
             self.root.destroy()
             return
-        name = self.mode()[4]
+        names = "\n".join(self.label_for(ip) for ip in self.active)
         ans = messagebox.askyesnocancel(
-            APP_NAME, f"{name} is still ON at "
-                      f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
-                      "Turn it off before closing?\n\n(If you choose No, closing the app "
-                      "logs out of SSH, which may also stop the web page.)")
+            APP_NAME, f"HTTP is still ON on {len(self.active)} device(s):\n\n{names}\n\n"
+                      "Turn them all off before closing?\n\n(If you choose No, closing the "
+                      "app logs out of SSH, which may also stop the web pages.)")
         if ans is None:
             return
-        if ans:
-            self.disable(use_session=True, quit_after=True)
-        else:
+        if not ans:
             self.root.destroy()
+            return
+        self.closing = True
+        self.set_status("Turning everything off before closing ...")
+        self.on_disable_all()
+        self.check_close_done()
+
+    def check_close_done(self):
+        """While closing: once nothing is still switching, close (or ask)."""
+        if not self.closing:
+            return
+        if any(d["state"] != "on" for d in self.active.values()):
+            return  # still working on some
+        if not self.active:
+            self.root.destroy()
+            return
+        names = "\n".join(self.label_for(ip) for ip in self.active)
+        if messagebox.askyesno(APP_NAME, f"Could not turn HTTP off on:\n\n{names}\n\n"
+                                         "Close anyway?"):
+            self.root.destroy()
+        else:
+            self.closing = False
 
 
 def main():
