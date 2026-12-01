@@ -2,8 +2,14 @@
 
 Kept separate from the GUI so it can be tested without a display.
 """
+import base64
+import datetime
+import hashlib
 import ipaddress
+import json
+import os
 import re
+import ssl
 import socket
 import subprocess
 import sys
@@ -28,6 +34,58 @@ CONFIRM_PATTERN = re.compile(
 
 class MakitoError(Exception):
     pass
+
+
+class HostKeyChanged(MakitoError):
+    """The device's SSH key is different from the one saved on first connect."""
+
+    def __init__(self, host, old_fp, new_fp, key_type):
+        self.host, self.old_fp, self.new_fp, self.key_type = host, old_fp, new_fp, key_type
+        super().__init__(
+            f"WARNING: the SSH host key for {host} has CHANGED.\n\n"
+            f"Saved:   {old_fp}\nNow:     {new_fp}\n\n"
+            "This happens if the unit was replaced, factory reset or re-imaged - "
+            "or if something is intercepting the connection.")
+
+
+def fingerprint(key):
+    """SHA256 fingerprint in the same format PuTTY / OpenSSH show."""
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+class HostKeyStore:
+    """Remembers each device's SSH key the first time (like PuTTY's cache)."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.keys = json.load(f)
+        except (OSError, ValueError):
+            self.keys = {}
+
+    def save(self):
+        try:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self.keys, f, indent=2)
+        except OSError:
+            pass
+
+    def check(self, host, key, log=print):
+        fp = fingerprint(key)
+        saved = self.keys.get(host)
+        if saved is None:
+            self.keys[host] = {"type": key.get_name(), "fingerprint": fp}
+            self.save()
+            log(f"First connection - saved the host key ({key.get_name()} {fp}).")
+        elif saved["fingerprint"] != fp:
+            raise HostKeyChanged(host, saved["fingerprint"], fp, key.get_name())
+
+    def trust(self, host, key_type, fp):
+        self.keys[host] = {"type": key_type, "fingerprint": fp}
+        self.save()
 
 
 # A line that looks like a CLI prompt, e.g. "admin@makito:~#", "Makito>", "$".
@@ -146,6 +204,105 @@ def ping(host, timeout_ms=1000):
         return False
 
 
+def ping_stats(host, count=4, timeout_ms=1000):
+    """Ping a few times. Returns {"avg_ms", "loss_pct", "ttl", "hops"} (values may be None).
+
+    hops is estimated from the reply TTL: Makito units start at 64, so a reply
+    with TTL 61 crossed 3 routers.
+    """
+    if sys.platform.startswith("win"):
+        cmd = ["ping", "-n", str(count), "-w", str(timeout_ms), host]
+        flags = 0x08000000  # CREATE_NO_WINDOW
+    else:
+        cmd = ["ping", "-c", str(count), "-W", str(max(1, timeout_ms // 1000)), host]
+        flags = 0
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, creationflags=flags,
+                             timeout=count * (timeout_ms / 1000 + 1) + 5).stdout
+    except Exception:
+        return {"avg_ms": None, "loss_pct": None, "ttl": None, "hops": None}
+    return parse_ping(out, count)
+
+
+def parse_ping(out, count=4):
+    times, ttls = [], []
+    for line in out.splitlines():
+        t = re.search(r"time\s*[=<]\s*([\d.]+)\s*ms", line, re.IGNORECASE)
+        ttl = re.search(r"ttl\s*=\s*(\d+)", line, re.IGNORECASE)
+        if t and ttl:
+            times.append(float(t.group(1)))
+            ttls.append(int(ttl.group(1)))
+    loss = None
+    m = re.search(r"\((\d+)% loss\)|(\d+(?:\.\d+)?)% packet loss", out)
+    if m:
+        loss = float(m.group(1) or m.group(2))
+    elif count:
+        loss = 100.0 * (count - len(times)) / count
+    ttl = max(ttls) if ttls else None
+    hops = None
+    if ttl is not None:
+        start = next(s for s in (64, 128, 255) if ttl <= s)  # usual starting TTLs
+        hops = start - ttl
+    avg = round(sum(times) / len(times), 1) if times else None
+    return {"avg_ms": avg, "loss_pct": loss, "ttl": ttl, "hops": hops}
+
+
+def cert_info(host, port=443, timeout=5.0):
+    """Read the device's HTTPS certificate (without trusting it) and its expiry.
+
+    Returns a dict, or None if nothing answers on the port.
+    """
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # we only want to read it, not trust it
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                der = tls.getpeercert(binary_form=True)
+    except (OSError, ssl.SSLError):
+        return None
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    cert = x509.load_der_x509_certificate(der)
+    try:
+        not_after = cert.not_valid_after_utc
+        not_before = cert.not_valid_before_utc
+    except AttributeError:  # older cryptography versions
+        not_after = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+        not_before = cert.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+
+    def cn(name):
+        attrs = name.get_attributes_for_oid(NameOID.COMMON_NAME)
+        return attrs[0].value if attrs else name.rfc4514_string()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return {
+        "subject": cn(cert.subject),
+        "issuer": cn(cert.issuer),
+        "self_signed": cert.subject == cert.issuer,
+        "not_before": not_before,
+        "not_after": not_after,
+        "days_left": (not_after - now).days,
+        "expired": now > not_after,
+        "not_yet_valid": now < not_before,
+    }
+
+
+def describe_cert(c, warn_days=30):
+    """One-line summary, and a level: ok | warn | bad | none."""
+    if c is None:
+        return "HTTPS certificate: not checked (HTTPS/port 443 not answering)", "none"
+    when = c["not_after"].strftime("%Y-%m-%d")
+    who = "self-signed" if c["self_signed"] else f"issued by {c['issuer']}"
+    if c["expired"]:
+        return f"HTTPS certificate: EXPIRED on {when} ({who})", "bad"
+    if c["not_yet_valid"]:
+        return f"HTTPS certificate: not valid until {c['not_before']:%Y-%m-%d} ({who})", "bad"
+    level = "warn" if c["days_left"] <= warn_days else "ok"
+    note = "  - RENEW SOON" if level == "warn" else ""
+    return f"HTTPS certificate: valid until {when} ({c['days_left']} days, {who}){note}", level
+
+
 def unreachable_message(host, port):
     if ping(host):
         return (f"{host} answers ping, but SSH (port {port}) is not reachable.\n"
@@ -162,7 +319,8 @@ class MakitoSession:
     HTTP is on (like leaving a PuTTY window open).
     """
 
-    def __init__(self, host, username, password, port=22, log=print, timeout=10.0):
+    def __init__(self, host, username, password, port=22, log=print, timeout=10.0,
+                 host_keys=None):
         self.host, self.log, self.timeout = host, log, timeout
         log(f"Connecting to {host}:{port} ...")
         try:
@@ -174,8 +332,10 @@ class MakitoSession:
         try:
             transport.banner_timeout = timeout
             transport.start_client(timeout=timeout)
-            # Makito units are on private networks with self-generated host keys,
-            # so the host key is accepted without checking.
+            # Check the device's key before sending the password: the first key
+            # seen is saved, and a different key later is refused.
+            if host_keys is not None:
+                host_keys.check(host, transport.get_remote_server_key(), log)
             try:
                 transport.auth_password(username, password)
             except (paramiko.BadAuthenticationType, paramiko.AuthenticationException):
@@ -184,6 +344,9 @@ class MakitoSession:
                     username, lambda title, instr, prompts: [password] * len(prompts))
             if not transport.is_authenticated():
                 raise paramiko.AuthenticationException()
+        except HostKeyChanged:
+            transport.close()
+            raise
         except paramiko.AuthenticationException as exc:
             transport.close()
             raise MakitoError("Login failed - check the username and password.") from exc
@@ -274,9 +437,9 @@ def device_info_lines(text, limit=8):
 
 
 def run_commands(host, username, password, commands, port=22, log=print,
-                 timeout=10.0):
+                 timeout=10.0, host_keys=None):
     """Log in, run the commands, log out. Returns the combined output."""
-    session = MakitoSession(host, username, password, port, log, timeout)
+    session = MakitoSession(host, username, password, port, log, timeout, host_keys)
     try:
         return session.run(commands)
     finally:

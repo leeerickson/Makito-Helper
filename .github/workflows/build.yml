@@ -2,11 +2,13 @@ name: Build Windows exe
 
 on:
   push:
+    branches: ["**"]
     paths:
       - "*.py"
       - "assets/**"
       - "requirements*.txt"
       - ".github/workflows/build.yml"
+    tags: ["v*"]       # pushing a tag like v1.0.0 publishes a GitHub Release
   workflow_dispatch:
 
 permissions:
@@ -21,14 +23,40 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt -r requirements-build.txt
-      - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data customtkinter --add-data "assets;assets" --hidden-import keyring.backends.Windows --name MakitoHelper makito_helper.py
+      - run: python make_version_file.py
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data customtkinter --add-data "assets;assets" --hidden-import keyring.backends.Windows --version-file version_info.txt --name MakitoHelper makito_helper.py
+
+      # Code signing - runs only when the repository has these two secrets:
+      #   SIGNING_CERT_PFX_BASE64  (the .pfx certificate, base64-encoded)
+      #   SIGNING_CERT_PASSWORD
+      - name: Sign exe
+        if: env.SIGN_PFX != ''
+        shell: pwsh
+        env:
+          SIGN_PFX: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGN_PWD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:SIGN_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /f cert.pfx /p $env:SIGN_PWD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\MakitoHelper.exe
+          Remove-Item cert.pfx
+
       - uses: actions/upload-artifact@v4
         with:
           name: MakitoHelper
           path: dist/MakitoHelper.exe
-      # Also commit the exe into the repo (release/MakitoHelper.exe) so it can be
-      # downloaded straight from the branch.
+
+      # Tag builds: publish a GitHub Release with the exe attached.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/MakitoHelper.exe --title "Makito Helper $GITHUB_REF_NAME" --generate-notes
+
+      # Branch builds: also commit the exe into release/ on that branch.
       - name: Commit exe to branch
+        if: startsWith(github.ref, 'refs/heads/')
         shell: bash
         run: |
           mkdir -p release

@@ -23,8 +23,9 @@ Other controls:
 |---|---|
 | **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line, and a Windows notification pops up when it fires. Set to *Off* to disable. |
 | **Remember password** | Saves each device's password in Windows Credential Manager (under "MakitoHelper"), never in the settings file. Untick to delete all saved passwords. |
-| **Check All Devices** | Checks HTTP on all saved devices at once and warns if any were left on. |
-| **Check Status** | Checks from your PC whether HTTP (port 80) and SSH answer. Changes nothing on the device. |
+| **Check All Devices** | Checks every saved device at once - HTTP left on, ping, hops and certificate expiry - and warns about units left on by someone else and certificates that are expired or expiring. |
+| **Check Status** | Checks the device in the form from your PC: HTTP / HTTPS / SSH ports, **ping** time and packet loss, **hop count** (estimated from the reply TTL - Makito units start at 64), and the **HTTPS certificate** expiry (warns within 30 days, red if expired). Results also show in Device Info. Changes nothing on the device. |
+| **Groups** | Pick a group and click **Enable Group** / **Disable Group** to switch all its encoders and decoders at once (pages aren't opened automatically - use each row's **Open**). **Edit...** creates, changes or deletes groups. *All encoders (auto)* and *All decoders (auto)* are built from each device's card type. Saved passwords are used; you're asked for any that are missing. |
 | **Active Devices** | One row per device with HTTP on: status dot, auto-off countdown, **Open** (reopen its web page) and **Disable**. Click a device's name to load it into the form. |
 | **Disable All** | Turns HTTP off on every active device at once. |
 | **✕** next to the IP | Removes that IP from the recent list. |
@@ -37,13 +38,14 @@ Everything the devices print shows up in the activity log, each line tagged with
 
 ## Getting the .exe
 
-- **From GitHub:** every push runs the *Build Windows exe* workflow. Open the run on the Actions tab and download the `MakitoHelper` artifact.
+- **From GitHub (recommended):** open the repository's **Releases** page and download `MakitoHelper.exe` from the latest release.
+- **Latest development build:** `release/MakitoHelper.exe` on the branch, or the `MakitoHelper` artifact of a *Build Windows exe* run on the Actions tab.
 - **Build it yourself on Windows:** install Python 3.10+ and run `build.bat`. The file ends up at `dist\MakitoHelper.exe`.
 - **Run from source:** `pip install -r requirements.txt` then `python makito_helper.py`.
 
 ## Settings
 
-The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 10 devices, the DNS name and username for each, and your options, **never the password**). You can edit that file to change:
+The app saves `makito_helper.json` next to the exe (or in `%APPDATA%\MakitoHelper` if that folder is read-only). It stores the last 10 devices with their DNS name, nickname, username and device info, your groups and options - **never passwords**. You can edit it to change:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -52,10 +54,33 @@ The app saves `makito_helper.json` next to the exe the first time you connect (i
 | `ssh_port` | `22` | SSH port |
 | `web_url` | `http://{ip}/` | Page opened in the browser |
 | `info_command` | `haiversion` | Read-only command whose model/serial/firmware lines are logged on connect (`""` to skip) |
+| `cert_warn_days` | `30` | Warn when the HTTPS certificate expires within this many days |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 
 ## Notes
 
-- The SSH host key is accepted without checking, since Makito units normally use self-generated keys on a private network.
+- The SSH host key of each device is saved on first connect and checked every time after (see below).
 - If a command's output contains words like `unknown command`, `invalid` or `error`, the app stops and shows the message.
+
+## For IT / security reviewers
+
+- **SSH host keys** are checked like PuTTY does: the first key seen for each device is saved (`known_hosts.json`) and the password is only sent if later connections present the same key. If a key changes, the app shows both fingerprints and asks before continuing; the decision is logged.
+- **Passwords** are stored only in Windows Credential Manager (entries named `MakitoHelper`), never in files. Untick *Remember password* to delete them.
+- **Where files go:** settings, logs and saved host keys are kept next to the exe when that folder is writable (portable use). If it isn't (e.g. installed under Program Files) they go to `%APPDATA%\MakitoHelper`.
+- **Audit log:** `logs\MakitoHelper_YYYY-MM-DD.log` records which Windows user enabled or disabled HTTP on which device and when.
+- **Network use:** SSH (22) to the devices, TCP checks of ports 80/443, ICMP ping, and a TLS handshake on 443 to read the certificate (it is read, not trusted). Nothing else.
+- **Version:** shown in the title bar and in the exe's *Properties > Details*.
+
+## Releases
+
+Bump `__version__` in `version.py`, commit, then push a matching tag (e.g. `git tag v1.1.0 && git push origin v1.1.0`). GitHub Actions builds the exe and publishes it on the repository's **Releases** page.
+
+### Code signing
+
+The build signs the exe automatically when the repository has two secrets (*Settings > Secrets and variables > Actions*):
+
+- `SIGNING_CERT_PFX_BASE64` - your code-signing certificate (.pfx) encoded as base64 (PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`)
+- `SIGNING_CERT_PASSWORD` - the .pfx password
+
+Without them the exe is built unsigned (Windows SmartScreen may warn on first run).

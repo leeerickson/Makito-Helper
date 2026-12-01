@@ -4,3 +4,4 @@ build/
 dist/
 *.spec
 makito_helper.json
+version_info.txt

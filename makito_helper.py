@@ -12,11 +12,14 @@ import customtkinter as ctk
 from PIL import Image
 
 import win_extras
-from makito_ssh import (MakitoError, MakitoSession, device_info_lines, is_ip, port_open, resolve_ip, reverse_dns,
+from version import __version__
+from makito_ssh import (HostKeyChanged, HostKeyStore, MakitoError, MakitoSession,
+                        cert_info, describe_cert, device_info_lines, ping_stats, is_ip, port_open, resolve_ip, reverse_dns,
                         run_commands, unreachable_message, wait_for_port,
                         wait_for_port_closed)
 
 APP_NAME = "Makito Helper"
+APP_TITLE = f"{APP_NAME} v{__version__}"
 MAX_RECENT = 10
 
 DEFAULT_CONFIG = {
@@ -28,6 +31,9 @@ DEFAULT_CONFIG = {
     # Read-only command run after login to show model / firmware / serial.
     "info_command": "haiversion",
     "device_info": {},    # IP -> {"lines": [...], "time": "..."} from the last connect
+    "net_info": {},       # IP -> {"lines": [...], "time": "..."} from the last Check Status
+    "groups": {},         # group name -> [IP, ...]
+    "cert_warn_days": 30,  # warn when the HTTPS certificate expires within this many days
     "show_info": True,    # Device Info section expanded
     "show_log": False,    # Activity Log section expanded
     "username": "admin",
@@ -49,8 +55,33 @@ def app_dir():
                            else os.path.abspath(__file__))
 
 
+_data_dir = None
+
+
+def data_dir():
+    """Where settings, logs and saved host keys go.
+
+    Next to the exe when that folder is writable (portable use); otherwise
+    %APPDATA%\\MakitoHelper (e.g. when installed under Program Files).
+    """
+    global _data_dir
+    if _data_dir is None:
+        base = app_dir()
+        try:
+            probe = os.path.join(base, ".makito_write_test")
+            with open(probe, "a"):
+                pass
+            os.remove(probe)
+            _data_dir = base
+        except OSError:
+            root = os.environ.get("APPDATA") or os.path.expanduser("~")
+            _data_dir = os.path.join(root, "MakitoHelper")
+            os.makedirs(_data_dir, exist_ok=True)
+    return _data_dir
+
+
 def _config_path():
-    return os.path.join(app_dir(), "makito_helper.json")
+    return os.path.join(data_dir(), "makito_helper.json")
 
 
 def resource_path(rel):
@@ -77,6 +108,8 @@ def load_config():
     cfg["names"] = dict(cfg.get("names") or {})
     cfg["nicknames"] = dict(cfg.get("nicknames") or {})
     cfg["device_info"] = dict(cfg.get("device_info") or {})
+    cfg["net_info"] = dict(cfg.get("net_info") or {})
+    cfg["groups"] = {k: list(v) for k, v in (cfg.get("groups") or {}).items()}
     if cfg.get("auto_off") not in AUTO_OFF_CHOICES:
         cfg["auto_off"] = "30 min"
     return cfg
@@ -111,6 +144,15 @@ THEME = {
 }
 FONT = "Segoe UI"
 MONO = "Consolas"
+
+
+class ErrText(str):
+    """An error message that also carries the exception (for host-key prompts)."""
+
+    def __new__(cls, text, exc=None):
+        obj = super().__new__(cls, text)
+        obj.exc = exc
+        return obj
 
 
 class Collapsible:
@@ -149,6 +191,96 @@ class Collapsible:
         self.on_toggle(self.is_open)
 
 
+class GroupEditor:
+    """Small window to create, change or delete a named group of devices."""
+
+    def __init__(self, app):
+        self.app, T = app, THEME
+        self.win = ctk.CTkToplevel(app.root)
+        self.win.title(f"{APP_NAME} - Groups")
+        self.win.configure(fg_color=T["bg"])
+        self.win.transient(app.root)
+        self.win.after(100, self.win.grab_set)  # modal
+
+        frm = ctk.CTkFrame(self.win, fg_color="transparent")
+        frm.pack(fill="both", expand=True, padx=18, pady=16)
+        ctk.CTkLabel(frm, text="Group name", text_color=T["muted"],
+                     font=(FONT, 12)).pack(anchor="w")
+        self.name = tk.StringVar(value=app.group.get() if app.group.get() in app.cfg["groups"]
+                                 else "")
+        self.name_box = ctk.CTkComboBox(
+            frm, values=sorted(app.cfg["groups"]), variable=self.name, height=36,
+            corner_radius=3, border_width=1, fg_color=T["input"], border_color=T["border"],
+            button_color=T["border"], button_hover_color=T["accent"],
+            dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
+            dropdown_text_color=T["text"], text_color=T["text"], font=(FONT, 14),
+            command=lambda _: self.load())
+        self.name_box.pack(fill="x", pady=(2, 10))
+        ctk.CTkLabel(frm, text='Devices in this group  (type a new name to make a new group, '
+                               'e.g. "Studio B" or "Decoders")',
+                     text_color=T["muted"], font=(FONT, 12)).pack(anchor="w")
+        lst = ctk.CTkScrollableFrame(frm, fg_color=T["card"], corner_radius=6, height=260)
+        lst.pack(fill="both", expand=True, pady=(2, 10))
+        self.checks = {}
+        devices = app.known_devices()
+        if not devices:
+            ctk.CTkLabel(lst, text="No saved devices yet - enable a device first.",
+                         text_color=T["muted"], font=(FONT, 12)).pack(anchor="w", padx=10, pady=8)
+        for ip in devices:
+            var = tk.BooleanVar()
+            kind = app.device_type(ip)
+            text = app.label_for(ip) + (f"   [{kind}]" if kind else "")
+            ctk.CTkCheckBox(lst, text=text, variable=var, font=(FONT, 12),
+                            text_color=T["text"], checkbox_width=18, checkbox_height=18,
+                            corner_radius=3, border_width=1, border_color=T["border"],
+                            fg_color=T["accent"], hover_color=T["accent_hover"]
+                            ).pack(anchor="w", padx=10, pady=4)
+            self.checks[ip] = var
+        btns = ctk.CTkFrame(frm, fg_color="transparent")
+        btns.pack(fill="x")
+        ctk.CTkButton(btns, text="Save Group", height=36, corner_radius=2,
+                      font=(FONT, 13, "bold"), fg_color=T["accent"],
+                      hover_color=T["accent_hover"], command=self.save).pack(side="left")
+        ctk.CTkButton(btns, text="Delete Group", height=36, font=(FONT, 13),
+                      command=self.delete, **app.secondary).pack(side="left", padx=8)
+        ctk.CTkButton(btns, text="Close", height=36, font=(FONT, 13),
+                      command=self.win.destroy, **app.secondary).pack(side="right")
+        self.load()
+
+    def load(self):
+        members = set(self.app.cfg["groups"].get(self.name.get().strip(), []))
+        for ip, var in self.checks.items():
+            var.set(ip in members)
+
+    def save(self):
+        name = self.name.get().strip()
+        if not name or name in self.app.AUTO_GROUPS:
+            messagebox.showwarning(APP_NAME, "Please type a group name.", parent=self.win)
+            return
+        members = [ip for ip, var in self.checks.items() if var.get()]
+        if not members:
+            messagebox.showwarning(APP_NAME, "Tick at least one device.", parent=self.win)
+            return
+        self.app.cfg["groups"][name] = members
+        save_config(self.app.cfg)
+        self.app.refresh_group_menu()
+        self.app.group.set(name)
+        self.name_box.configure(values=sorted(self.app.cfg["groups"]))
+        self.app.log(f'Saved group "{name}": ' + ", ".join(self.app.label_for(i) for i in members))
+
+    def delete(self):
+        name = self.name.get().strip()
+        if name in self.app.cfg["groups"] and messagebox.askyesno(
+                APP_NAME, f'Delete the group "{name}"?\n(The devices are not affected.)',
+                parent=self.win):
+            del self.app.cfg["groups"][name]
+            save_config(self.app.cfg)
+            self.app.refresh_group_menu()
+            self.name.set("")
+            self.name_box.configure(values=sorted(self.app.cfg["groups"]))
+            self.load()
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -163,7 +295,7 @@ class App:
         self.log_lock = threading.Lock()
         T = THEME
 
-        root.title(APP_NAME)
+        root.title(APP_TITLE)
         root.geometry("620x700")
         root.minsize(580, 560)
         root.configure(fg_color=T["bg"])
@@ -187,7 +319,7 @@ class App:
         htxt.pack(side="left", padx=16, pady=12)
         ctk.CTkLabel(htxt, text="MAKITO HELPER", text_color=T["text"],
                      font=(FONT, 16, "bold")).pack(anchor="w")
-        ctk.CTkLabel(htxt, text="Enable the Makito web interface over SSH",
+        ctk.CTkLabel(htxt, text=f"Enable the Makito web interface over SSH   \u00b7   v{__version__}",
                      text_color=T["muted"], font=(FONT, 12)).pack(anchor="w")
         ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0
                      ).pack(fill="x")
@@ -320,6 +452,31 @@ class App:
         self.all_off_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
         self.secondary = secondary
 
+        # Groups: enable / disable several encoders and decoders together.
+        grow = ctk.CTkFrame(btns, fg_color="transparent")
+        grow.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        grow.columnconfigure(1, weight=1)
+        ctk.CTkLabel(grow, text="Group", text_color=T["muted"],
+                     font=(FONT, 12)).grid(row=0, column=0, padx=(0, 8))
+        self.group = tk.StringVar()
+        self.group_menu = ctk.CTkOptionMenu(
+            grow, variable=self.group, values=[""], height=34, corner_radius=3,
+            font=(FONT, 13), fg_color=T["input"], button_color=T["border"],
+            button_hover_color=T["accent"], text_color=T["text"],
+            dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
+            dropdown_text_color=T["text"], dynamic_resizing=False)
+        self.group_menu.grid(row=0, column=1, sticky="ew")
+        ctk.CTkButton(grow, text="Enable Group", width=110, height=34, font=(FONT, 13),
+                      command=self.on_enable_group, **secondary
+                      ).grid(row=0, column=2, padx=(8, 0))
+        ctk.CTkButton(grow, text="Disable Group", width=110, height=34, font=(FONT, 13),
+                      command=self.on_disable_group, **secondary
+                      ).grid(row=0, column=3, padx=(8, 0))
+        ctk.CTkButton(grow, text="Edit\u2026", width=60, height=34, font=(FONT, 13),
+                      command=self.open_group_editor, **secondary
+                      ).grid(row=0, column=4, padx=(8, 0))
+        self.refresh_group_menu()
+
         # ---- Status line ----
         st = ctk.CTkFrame(body, fg_color="transparent")
         st.pack(fill="x", pady=(14, 4))
@@ -347,15 +504,16 @@ class App:
                    state="disabled", wrap="word")
         self.info_sec = Collapsible(body, "DEVICE INFO", self.cfg["show_info"],
                                     lambda open_: self.on_section_toggled("show_info", open_))
-        self.info_box = ctk.CTkTextbox(self.info_sec.content, height=130, **box)
+        self.info_box = ctk.CTkTextbox(self.info_sec.content, height=210, **box)
         self.info_box.pack(fill="both", expand=True)
         self.log_sec = Collapsible(body, "ACTIVITY LOG", self.cfg["show_log"],
                                    lambda open_: self.on_section_toggled("show_log", open_))
         self.log_box = ctk.CTkTextbox(self.log_sec.content, height=220, **box)
         self.log_box.pack(fill="both", expand=True)
 
-        self.logfile = win_extras.LogFile(app_dir())
-        self.logfile.write(f"===== {APP_NAME} started by {win_extras.who()} =====")
+        self.logfile = win_extras.LogFile(data_dir())
+        self.logfile.write(f"===== {APP_TITLE} started by {win_extras.who()} =====")
+        self.host_keys = HostKeyStore(os.path.join(data_dir(), "known_hosts.json"))
         root.bind("<Return>", lambda e: self.on_open())
         (self.pw_entry if self.ip.get() else self.ip_box).focus_set()
         self.refresh_buttons()
@@ -409,14 +567,18 @@ class App:
 
     def show_device_info(self, ip):
         info = self.cfg["device_info"].get(ip)
+        net = self.cfg["net_info"].get(ip)
+        parts = []
         if info:
-            text = "\n".join(info["lines"]) + f"\n\n(read {info['time']})"
-            title = f"DEVICE INFO  —  {self.label_for(ip)}"
+            parts.append("\n".join(info["lines"]) + f"\n(read {info['time']})")
         elif ip:
-            text = "No device info yet - it is read when you click Enable HTTP."
-            title = "DEVICE INFO"
-        else:
-            text, title = "", "DEVICE INFO"
+            parts.append("No device info yet - it is read when you click Enable HTTP.")
+        if net:
+            parts.append("\n".join(net["lines"]) + f"\n(checked {net['time']})")
+        elif ip:
+            parts.append("Click Check Status for ping, hop count and certificate expiry.")
+        text = "\n\n".join(parts)
+        title = f"DEVICE INFO  \u2014  {self.label_for(ip)}" if (info or net) else "DEVICE INFO"
         self.info_sec.set_title(title)
         self.info_box.configure(state="normal")
         self.info_box.delete("1.0", "end")
@@ -550,7 +712,7 @@ class App:
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
         keep = set(self.cfg["recent_ips"]) | set(self.active)
-        for key in ("users", "names", "nicknames", "device_info"):
+        for key in ("users", "names", "nicknames", "device_info", "net_info"):
             self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
         if pw and self.remember_pw.get():
@@ -568,7 +730,7 @@ class App:
         win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
         self.cfg["recent_ips"].remove(ip)
         if ip not in self.active:
-            for key in ("users", "names", "nicknames", "device_info"):
+            for key in ("users", "names", "nicknames", "device_info", "net_info"):
                 self.cfg[key].pop(ip, None)
         save_config(self.cfg)
         self.ip_box.configure(values=self.recent_display())
@@ -605,9 +767,9 @@ class App:
             try:
                 result, err = work(), None
             except MakitoError as exc:
-                result, err = None, str(exc)
+                result, err = None, ErrText(str(exc), exc)
             except Exception as exc:  # unexpected - still report it
-                result, err = None, f"Unexpected error: {exc}"
+                result, err = None, ErrText(f"Unexpected error: {exc}", exc)
             self.root.after(0, lambda: done(result, err))
 
         threading.Thread(target=target, daemon=True).start()
@@ -718,7 +880,10 @@ class App:
         if not vals:
             return
         host, user, pw = vals
-        nick = self.nick.get()
+        self.enable_host(host, user, pw, self.nick.get())
+
+    def enable_host(self, host, user, pw, nick="", open_page=True):
+        """Resolve the device, add its row and turn HTTP on (in the background)."""
         d = self.find_active(host)
         if d:  # already on (or in progress) - just reopen the page
             if d["state"] == "on":
@@ -744,11 +909,11 @@ class App:
             self.active[ip] = {"ip": ip, "dns": dns, "user": user, "pw": pw, "ssh": None,
                                "ssh_lost": False, "deadline": None, "state": "starting"}
             self.add_row(ip)
-            self.enable_device(ip, dns, user, pw, nick)
+            self.enable_device(ip, dns, user, pw, nick, open_page)
 
         self.in_thread(resolve, resolved)
 
-    def enable_device(self, ip, dns, user, pw, nick):
+    def enable_device(self, ip, dns, user, pw, nick, open_page=True):
         on_cmds, _, _, port, name = self.mode()
         log = self.dev_log(ip)
 
@@ -757,7 +922,8 @@ class App:
             self.set_status(f"Turning {name} on at {self.label_for(ip, dns)} ...")
             # Stay logged in while HTTP is on: the Makito web server can stop
             # when the SSH session that started it closes (PuTTY left open works).
-            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=log)
+            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=log,
+                                host_keys=self.host_keys)
             lines = []
             try:
                 info_cmd = (self.cfg.get("info_command") or "").strip()
@@ -786,7 +952,11 @@ class App:
         def done(res, err):
             if err:
                 self.remove_row(ip)
-                self.fail(err, ip)
+                trusted = self.host_key_prompt(err)
+                if trusted:
+                    self.enable_host(ip, user, pw, nick, open_page)
+                elif trusted is None:
+                    self.fail(err, ip)
                 return
             up, ssh, lines = res
             if lines:
@@ -806,9 +976,11 @@ class App:
             self.update_row(ip)
             self.update_active_title()
             self.refresh_buttons()
+            self.refresh_group_menu()  # device type may now be known
             if up:
                 self.set_status(f"{name} is ON at {self.label_for(ip, dns)}.", "ok")
-                self.open_browser(ip)
+                if open_page:
+                    self.open_browser(ip)
                 return
             d["error"] = True
             self.update_row(ip)
@@ -827,6 +999,22 @@ class App:
         url = self.mode()[2].format(ip=ip)
         self.log(f"Opening {url}", ip)
         webbrowser.open(url)
+
+    def host_key_prompt(self, err):
+        """If err is a changed host key, ask the tech; True means "trusted, retry"."""
+        exc = getattr(err, "exc", None)
+        if not isinstance(exc, HostKeyChanged):
+            return None
+        self.log("ERROR: " + str(exc).replace("\n\n", " ").replace("\n", " "), exc.host)
+        self.show_log()
+        ok = messagebox.askyesno(
+            APP_NAME, f"{self.label_for(exc.host)}\n\n{exc}\n\nOnly continue if you know the "
+                      "unit was replaced or reset. Trust the new key and continue?",
+            icon="warning")
+        if ok:
+            self.host_keys.trust(exc.host, exc.key_type, exc.new_fp)
+            self.log(f"New host key trusted by {win_extras.who()}: {exc.new_fp}", exc.host)
+        return ok
 
     def fail(self, err, ip=None):
         self.set_status("Failed. See the log for details.", "error")
@@ -893,7 +1081,8 @@ class App:
             else:
                 if held:
                     held.close(quiet=True)
-                run_commands(ip, user, pw, off_cmds, port=int(self.cfg["ssh_port"]), log=log)
+                run_commands(ip, user, pw, off_cmds, port=int(self.cfg["ssh_port"]), log=log,
+                             host_keys=self.host_keys)
             if not wait_for_port_closed(ip, port, timeout=20):
                 raise MakitoError(
                     f"The off command was sent, but {name} (port {port}) on {ip} "
@@ -901,6 +1090,14 @@ class App:
 
         def done(_, err):
             where = self.label_for(ip)
+            if err and getattr(err, "exc", None).__class__ is HostKeyChanged:
+                if ip in self.active:
+                    self.active[ip].update(state="on", ssh=None)
+                    self.update_row(ip)
+                if self.host_key_prompt(err):
+                    self.disable_device(ip, auto=auto, user=user, pw=pw)
+                self.check_close_done()
+                return
             if err:
                 self.set_status(f"Could not turn {name} off at {where}. See the log.", "error")
                 log("ERROR: " + err)
@@ -932,23 +1129,136 @@ class App:
 
         self.in_thread(work, done)
 
+    # ---- groups --------------------------------------------------------
+    AUTO_GROUPS = {"All encoders (auto)": "Encoder", "All decoders (auto)": "Decoder"}
+
+    def device_type(self, ip):
+        """ "Encoder" / "Decoder" from the haiversion card type, if known."""
+        text = " ".join(self.cfg["device_info"].get(ip, {}).get("lines", [])).lower()
+        if "decoder" in text:
+            return "Decoder"
+        if "encoder" in text:
+            return "Encoder"
+        return ""
+
+    def known_devices(self):
+        return list(dict.fromkeys(self.cfg["recent_ips"] + list(self.active)
+                                  + [ip for g in self.cfg["groups"].values() for ip in g]))
+
+    def group_members(self, name):
+        if name in self.AUTO_GROUPS:
+            kind = self.AUTO_GROUPS[name]
+            return [ip for ip in self.known_devices() if self.device_type(ip) == kind]
+        return list(self.cfg["groups"].get(name, []))
+
+    def refresh_group_menu(self):
+        names = sorted(self.cfg["groups"])
+        names += [n for n in self.AUTO_GROUPS if self.group_members(n)]
+        self.group_menu.configure(values=names or ["(no groups yet - click Edit)"])
+        if self.group.get() not in names:
+            self.group.set(names[0] if names else "(no groups yet - click Edit)")
+
+    def creds_for(self, ip):
+        """Username and password for a device: saved password, the form, or ask."""
+        user = self.cfg["users"].get(ip) or self.user.get().strip() or "admin"
+        pw = win_extras.get_password(ip, user)
+        if not pw and self.host() == ip:
+            pw = self.pw.get()
+        if not pw:
+            from tkinter import simpledialog
+            pw = simpledialog.askstring(APP_NAME, f"Password for {self.label_for(ip)}\n"
+                                                  f"(user {user}):", show="\u2022",
+                                        parent=self.root)
+        return user, pw
+
+    def on_enable_group(self):
+        name = self.group.get()
+        members = self.group_members(name)
+        if not members:
+            messagebox.showinfo(APP_NAME, "This group has no devices. Click Edit to add some.")
+            return
+        self.log(f"Enabling group \"{name}\" ({len(members)} devices)")
+        for ip in members:
+            d = self.active.get(ip)
+            if d:
+                continue  # already on or switching
+            user, pw = self.creds_for(ip)
+            if not pw:
+                self.log("Skipped - no password.", ip)
+                continue
+            self.enable_host(ip, user, pw, open_page=False)
+
+    def on_disable_group(self):
+        name = self.group.get()
+        members = self.group_members(name)
+        if not members:
+            return
+        self.log(f"Disabling group \"{name}\" ({len(members)} devices)")
+        for ip in members:
+            d = self.active.get(ip)
+            if d:
+                if d["state"] == "on":
+                    self.disable_device(ip)
+                continue
+            # Not on from this app - only log in if its web server is answering.
+            def check(ip=ip):
+                return port_open(ip, 80)
+
+            def checked(up, err, ip=ip):
+                if not up:
+                    self.log("HTTP already off.", ip)
+                    return
+                user, pw = self.creds_for(ip)
+                if pw:
+                    self.disable_device(ip, user=user, pw=pw)
+                else:
+                    self.log("Skipped - no password.", ip)
+
+            self.in_thread(check, checked)
+
+    def open_group_editor(self):
+        GroupEditor(self)
+
     # ---- checks --------------------------------------------------------
+    def probe(self, ip):
+        """Network checks for one device (runs in a worker thread). Changes nothing."""
+        ssh_port = int(self.cfg["ssh_port"])
+        res = {"ssh": port_open(ip, ssh_port), "http": port_open(ip, 80),
+               "https": port_open(ip, 443)}
+        res["ping"] = ping_stats(ip)
+        res["cert"] = cert_info(ip) if res["https"] else None
+        return res
+
+    def net_lines(self, res):
+        onoff = lambda b: "ON" if b else "off"
+        p = res["ping"]
+        if p["avg_ms"] is not None:
+            ms = "<1" if p["avg_ms"] < 1 else p["avg_ms"]
+            ping = f"Ping: {ms} ms average, {p['loss_pct']:.0f}% loss"
+            hops = (f"Hops: {p['hops']} (reply TTL {p['ttl']})" if p["hops"] is not None
+                    else "Hops: unknown")
+        else:
+            ping, hops = "Ping: no reply (ICMP may be blocked)", "Hops: unknown"
+        cert, level = describe_cert(res["cert"], int(self.cfg.get("cert_warn_days", 30)))
+        lines = [f"HTTP {onoff(res['http'])}   HTTPS {onoff(res['https'])}   "
+                 f"SSH {onoff(res['ssh'])}", ping, hops, cert]
+        return lines, level
+
     def on_check_status(self):
-        """Checks from this PC which ports answer on the device in the form."""
+        """Ports, ping, hop count and certificate for the device in the form."""
         if self.busy:
             return
         host = self.host()
         if not host:
             messagebox.showwarning(APP_NAME, "Please enter the Makito IP address.")
             return
-        ssh_port = int(self.cfg["ssh_port"])
         ip = host
 
         def work():
             nonlocal ip
             ip = resolve_ip(host)
-            self.set_status(f"Checking {ip} ...")
-            return {p: port_open(ip, p) for p in (ssh_port, 80)}
+            self.set_status(f"Checking {ip} (ping, ports, certificate) ...")
+            return self.probe(ip)
 
         def done(res, err):
             if err:
@@ -956,62 +1266,95 @@ class App:
                 self.log("ERROR: " + err)
                 self.show_log()
                 return
-            onoff = lambda b: "ON" if b else "OFF"
-            if not any(res.values()):
-                msg = unreachable_message(ip, ssh_port).replace("\n", " ")
+            if not (res["ssh"] or res["http"] or res["https"] or res["ping"]["avg_ms"]):
+                msg = unreachable_message(ip, int(self.cfg["ssh_port"])).replace("\n", " ")
                 self.log(f"Status: {msg}", ip)
                 self.set_status(f"{self.label_for(ip)} is not reachable.", "error")
                 return
-            self.log(f"Status:  HTTP {onoff(res[80])}   SSH {onoff(res[ssh_port])}", ip)
-            self.set_status(f"{self.label_for(ip)}:  HTTP is {onoff(res[80])}",
-                            "ok" if res[80] else "idle")
+            lines, level = self.net_lines(res)
+            self.log("Status:\n    " + "\n    ".join(lines), ip)
+            self.cfg["net_info"][ip] = {"lines": lines, "time": time.strftime("%Y-%m-%d %H:%M")}
+            if ip in self.cfg["recent_ips"] or ip in self.active:
+                save_config(self.cfg)
+            if self.host() in (ip, host):
+                self.show_device_info(ip)
+            kind = {"bad": "error", "warn": "busy"}.get(level, "ok" if res["http"] else "idle")
+            summary = f"{self.label_for(ip)}:  HTTP {'ON' if res['http'] else 'off'}"
+            if res["ping"]["avg_ms"] is not None:
+                ms = res["ping"]["avg_ms"]
+                summary += ",  <1 ms" if ms < 1 else f",  {ms} ms"
+            if level == "bad":
+                summary += ",  CERTIFICATE PROBLEM"
+            elif level == "warn":
+                summary += ",  certificate expires soon"
+            self.set_status(summary, kind)
+            if level in ("bad", "warn"):
+                messagebox.showwarning(APP_NAME, f"{self.label_for(ip)}\n\n{lines[3]}")
 
         self.run_in_background(work, done)
 
     def on_check_all(self):
-        """Check HTTP on every saved device at once, to catch units left open."""
+        """Check every saved device at once: HTTP left on, ping, hops, certificates."""
         if self.busy:
             return
-        ips = list(dict.fromkeys(self.cfg["recent_ips"] + list(self.active)))
+        ips = self.known_devices()
         if not ips:
             messagebox.showinfo(APP_NAME, "No saved devices yet.")
             return
-        ssh_port = int(self.cfg["ssh_port"])
 
         def work():
             from concurrent.futures import ThreadPoolExecutor
-            self.set_status(f"Checking {len(ips)} devices ...")
-            check = lambda ip: (ip, port_open(ip, 80), port_open(ip, ssh_port))
+            self.set_status(f"Checking {len(ips)} devices (ping, ports, certificates) ...")
             with ThreadPoolExecutor(max_workers=len(ips)) as pool:
-                return list(pool.map(check, ips))
+                return list(zip(ips, pool.map(self.probe, ips)))
 
-        def done(res, err):
+        def done(results, err):
             if err:
                 self.set_status("Check failed.", "error")
                 self.log("ERROR: " + err)
                 self.show_log()
                 return
-            self.log(f"Status of all {len(res)} saved devices:")
-            left_on, unreachable = [], []
-            for ip, http, ssh in res:
-                if http:
+            now = time.strftime("%Y-%m-%d %H:%M")
+            warn_days = int(self.cfg.get("cert_warn_days", 30))
+            self.log(f"Status of all {len(results)} saved devices:")
+            left_on, certs, unreachable = [], [], []
+            for ip, res in results:
+                reachable = res["ssh"] or res["http"] or res["https"] or res["ping"]["avg_ms"]
+                if res["http"]:
                     state = "HTTP ON (this app)" if ip in self.active else "HTTP ON"
                 else:
-                    state = "HTTP off" if ssh else "not reachable"
-                self.log(f"    {state:<19} {self.label_for(ip)}")
-                if http and ip not in self.active:
-                    left_on.append(self.label_for(ip))
-                elif not http and not ssh:
+                    state = "HTTP off" if reachable else "not reachable"
+                p = res["ping"]
+                ping = ("no ping" if p["avg_ms"] is None else
+                        "<1 ms" if p["avg_ms"] < 1 else f"{p['avg_ms']} ms")
+                hops = f"{p['hops']} hops" if p["hops"] is not None else "? hops"
+                cert_line, level = describe_cert(res["cert"], warn_days)
+                c = res["cert"]
+                cert = ("cert EXPIRED" if c and c["expired"] else
+                        f"cert {c['days_left']}d" if c else "no cert")
+                self.log(f"    {state:<19} {ping:>9}  {hops:<7}  {cert:<12}  {self.label_for(ip)}")
+                if reachable:
+                    self.cfg["net_info"][ip] = {"lines": self.net_lines(res)[0], "time": now}
+                else:
                     unreachable.append(ip)
+                if res["http"] and ip not in self.active:
+                    left_on.append(self.label_for(ip))
+                if level in ("bad", "warn"):
+                    certs.append(f"{self.label_for(ip)}: {cert_line.split(': ', 1)[1]}")
+            save_config(self.cfg)
+            self.show_device_info(self.host())
+            warn = []
             if left_on:
-                self.set_status(f"{len(left_on)} device(s) were left with HTTP ON.", "error")
-                messagebox.showwarning(
-                    APP_NAME, "HTTP is ON (not turned on by this app) on:\n\n"
-                              + "\n".join(left_on)
-                              + "\n\nPick one and click Disconnect & Disable HTTP to turn it off.")
+                warn.append("HTTP is ON (not turned on by this app) on:\n" + "\n".join(left_on))
+            if certs:
+                warn.append("Certificates expired or expiring soon:\n" + "\n".join(certs))
+            if warn:
+                self.set_status(f"{len(left_on)} left on, {len(certs)} certificate problem(s).",
+                                "error")
+                messagebox.showwarning(APP_NAME, "\n\n".join(warn))
             else:
                 extra = f" ({len(unreachable)} not reachable)" if unreachable else ""
-                self.set_status(f"No devices were left with HTTP on{extra}.", "idle")
+                self.set_status(f"All clear: nothing left on, certificates OK{extra}.", "idle")
 
         self.run_in_background(work, done)
 
