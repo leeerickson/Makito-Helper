@@ -10,8 +10,8 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 2. Click **Enable HTTP & Open Web UI**. The app:
    - checks the Makito is reachable (with a clear message if it isn't)
    - logs in over SSH and runs `service http start`
-   - looks up the device's DNS name
-   - waits for the web server to answer, then opens `http://<dns-name>/` in your browser, or `http://<ip>/` if there is no DNS name (the name is only used if this PC can resolve it back to the same IP)
+   - looks up the device's DNS name and remembers it (shown in the recent list)
+   - waits for the web server to answer, then opens `http://<ip>/` in your browser
 3. When you're done, click **Disconnect & Disable HTTP**. The app logs in again, runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
 
 Other controls:
@@ -19,8 +19,7 @@ Other controls:
 | Control | What it does |
 |---|---|
 | **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line. Set to *Off* to disable. |
-| **Use HTTPS** | Uses `service https start/stop` and opens `https://<ip>/` instead. |
-| **Check Status** | Checks from your PC whether HTTP (80), HTTPS (443) and SSH answer. Changes nothing on the device. |
+| **Check Status** | Checks from your PC whether HTTP (port 80) and SSH answer. Changes nothing on the device. |
 | **Reopen Web Page** | Opens the web page again without logging in to the Makito. |
 | **✕** next to the IP | Removes that IP from the recent list. |
 
@@ -43,9 +42,7 @@ The app saves `makito_helper.json` next to the exe the first time you connect (i
 | `http_on_commands` | `["service http start"]` | CLI commands run to turn HTTP on |
 | `http_off_commands` | `["service http stop"]` | CLI commands run to turn HTTP off |
 | `ssh_port` | `22` | SSH port |
-| `web_url` | `http://{ip}/` | Page opened in the browser (`{ip}` is replaced by the DNS name when there is one) |
-| `https_on_commands` / `https_off_commands` | `service https start` / `stop` | Used when *Use HTTPS* is ticked |
-| `https_url` | `https://{ip}/` | Page opened when *Use HTTPS* is ticked |
+| `web_url` | `http://{ip}/` | Page opened in the browser |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 

@@ -30,11 +30,16 @@ class MakitoError(Exception):
     pass
 
 
-def _read_until_prompt(chan, prompt, timeout=60.0, idle_fallback=4.0):
-    """Read until the CLI prompt comes back (command finished) or a y/n question.
+# A line that looks like a CLI prompt, e.g. "admin@makito:~#", "Makito>", "$".
+PROMPT_LIKE = re.compile(r"^\S.{0,60}[#>$%]$|^[#>$%]$")
 
-    Returns (text, asked_confirm). If the prompt is unknown, falls back to
-    waiting for `idle_fallback` seconds of silence.
+
+def _read_until_prompt(chan, prompt, cmd="", timeout=60.0, idle_done=10.0):
+    """Read the reply to a command.
+
+    Stops when the prompt comes back (or any prompt-looking line), when the
+    device asks a y/n question, or after `idle_done` seconds of silence.
+    Returns (text, asked_confirm, finished_cleanly).
     """
     buf = ""
     start = last = time.time()
@@ -46,23 +51,19 @@ def _read_until_prompt(chan, prompt, timeout=60.0, idle_fallback=4.0):
             buf += data.decode("utf-8", errors="replace").replace("\r", "")
             last = time.time()
             tail = buf.rstrip()
-            if prompt and tail.endswith(prompt):
-                return buf, False
+            last_line = (tail.splitlines() or [""])[-1].strip()
             if CONFIRM_PATTERN.search(tail):
-                return buf, True
+                return buf, True, True
+            if last_line and last_line != cmd.strip() and (
+                    (prompt and last_line.endswith(prompt)) or PROMPT_LIKE.match(last_line)):
+                return buf, False, True
         elif chan.closed:
             break
         else:
-            if not prompt and buf and time.time() - last >= idle_fallback:
-                break
+            if time.time() - last >= idle_done:
+                return buf, False, True  # quiet for a while: treat as finished
             time.sleep(0.05)
-    if prompt and not chan.closed:
-        # Prompt never came back: the device is stuck or waiting for input.
-        last = (buf.strip().splitlines() or [""])[-1]
-        raise MakitoError(
-            "The device did not finish the command - it may be waiting for input.\n"
-            f'Last thing it printed: "{last}"')
-    return buf, False
+    return buf, False, chan.closed
 
 
 def _read_until_idle(chan, idle=1.0, timeout=15.0):
@@ -203,15 +204,17 @@ def run_commands(host, username, password, commands, port=22, log=print,
         for cmd in commands:
             log(f"> {cmd}")
             chan.send(cmd + "\n")
-            out, asked = _read_until_prompt(chan, prompt)
+            out, asked, ok = _read_until_prompt(chan, prompt, cmd)
             answers = 0
             while asked and answers < 3:
                 log(out.strip())
                 log("> y   (answering the confirmation question)")
                 chan.send("y\n")
                 answers += 1
-                more, asked = _read_until_prompt(chan, prompt)
+                more, asked, ok = _read_until_prompt(chan, prompt, "y")
                 out += more
+            if not ok:
+                log("(warning: the device did not show its prompt again within 60 s)")
             # Drop the echoed command and the prompt line from the output.
             shown = [l for l in out.splitlines()
                      if l.strip() and l.strip() not in (cmd.strip(), prompt)]

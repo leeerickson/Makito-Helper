@@ -23,7 +23,6 @@ DEFAULT_CONFIG = {
     "users": {},       # IP -> username last used with it
     "names": {},       # IP -> DNS name (shown in the list, opened in the browser)
     "username": "admin",
-    "use_https": False,
     "auto_off": "30 min",
     "ssh_port": 22,
     # CLI commands sent after login. Edit makito_helper.json to change them
@@ -31,10 +30,6 @@ DEFAULT_CONFIG = {
     "http_on_commands": ["service http start"],
     "http_off_commands": ["service http stop"],
     "web_url": "http://{ip}/",
-    # Used instead when "Use HTTPS" is ticked.
-    "https_on_commands": ["service https start"],
-    "https_off_commands": ["service https stop"],
-    "https_url": "https://{ip}/",
 }
 
 AUTO_OFF_CHOICES = {"Off": 0, "15 min": 15, "30 min": 30, "1 hour": 60, "2 hours": 120}
@@ -63,6 +58,8 @@ def load_config():
     if cfg.get("last_ip") and cfg["last_ip"] not in cfg["recent_ips"]:
         cfg["recent_ips"] = [cfg["last_ip"]] + list(cfg["recent_ips"])
     cfg.pop("last_ip", None)
+    for old in ("use_https", "https_on_commands", "https_off_commands", "https_url"):
+        cfg.pop(old, None)  # HTTPS support was removed
     cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
     cfg["users"] = dict(cfg.get("users") or {})
     cfg["names"] = dict(cfg.get("names") or {})
@@ -106,7 +103,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.cfg = load_config()
-        # Set while the web UI is on: {"ip", "user", "pw", "https"}.
+        # Set while the web UI is on: {"ip", "dns", "user", "pw"}.
         # The password is kept in memory only, so the auto-off timer can log in.
         self.session = None
         self.deadline = None      # time.time() when auto-off fires
@@ -213,9 +210,6 @@ class App:
                         command=lambda: self.pw_entry.configure(
                             show="" if self.show_pw.get() else "•"), **cb
                         ).pack(side="left")
-        self.https = tk.BooleanVar(value=bool(self.cfg.get("use_https")))
-        ctk.CTkCheckBox(opts, text="Use HTTPS", variable=self.https,
-                        command=self.on_options_changed, **cb).pack(side="left", padx=(18, 0))
         self.auto_off = tk.StringVar(value=self.cfg["auto_off"])
         ctk.CTkOptionMenu(opts, values=list(AUTO_OFF_CHOICES), variable=self.auto_off,
                           width=96, height=28, corner_radius=3, font=(FONT, 12),
@@ -340,7 +334,7 @@ class App:
         def work():
             if is_ip(host):
                 name = reverse_dns(host)
-                return f"DNS name: {name}" if name else "No DNS name found - will open by IP"
+                return f"DNS name: {name}" if name else "No DNS name found"
             try:
                 return f"IP address: {resolve_ip(host)}"
             except MakitoError:
@@ -354,7 +348,6 @@ class App:
                          daemon=True).start()
 
     def on_options_changed(self):
-        self.cfg["use_https"] = self.https.get()
         self.cfg["auto_off"] = self.auto_off.get()
         save_config(self.cfg)
         if self.session:  # restart the countdown with the new setting
@@ -393,11 +386,9 @@ class App:
     def label_for(ip, dns):
         return f"{dns} ({ip})" if dns else ip
 
-    def mode(self, https):
-        """Commands, URL and port for HTTP or HTTPS."""
+    def mode(self):
+        """Commands, URL template, port and label for the web service."""
         c = self.cfg
-        if https:
-            return c["https_on_commands"], c["https_off_commands"], c["https_url"], 443, "HTTPS"
         return c["http_on_commands"], c["http_off_commands"], c["web_url"], 80, "HTTP"
 
     def inputs(self):
@@ -433,7 +424,7 @@ class App:
 
     def show_on_status(self):
         s = self.session
-        name = self.mode(s["https"])[4]
+        name = self.mode()[4]
         msg = f"{name} is ON at {self.label_for(s['ip'], s['dns'])}."
         if self.deadline:
             left = max(0, int(self.deadline - time.time()))
@@ -466,8 +457,7 @@ class App:
                           "Click Disconnect & Disable HTTP for that unit first.")
             self.ip.set(self.session["ip"])
             return
-        https = self.https.get()
-        on_cmds, _, url_tpl, port, name = self.mode(https)
+        on_cmds, _, _, port, name = self.mode()
 
         def work():
             ip = resolve_ip(host)
@@ -491,7 +481,7 @@ class App:
                 self.log(f"Port {port} did not answer yet; opening the browser anyway.")
             self.remember(ip, user, dns)
             self.ip.set(ip)
-            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw, "https": https}
+            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw}
             self.open_browser()
             self.start_timer()
             self.refresh_buttons()
@@ -499,28 +489,25 @@ class App:
         self.run_in_background(work, done)
 
     def open_browser(self):
-        """Open the web UI by DNS name if there is one, otherwise by IP."""
-        s = self.session
-        tpl = self.mode(s["https"])[2]
-        target = s["dns"] or s["ip"]
-        url = tpl.format(ip=target, host=target)
-        self.log(f"Opening {url}" + ("" if s["dns"] else "  (no DNS name, using IP)"))
+        """Open the web UI by IP address."""
+        ip = self.session["ip"]
+        url = self.mode()[2].format(ip=ip)
+        self.log(f"Opening {url}")
         webbrowser.open(url)
 
     def disable(self, use_session=False, quit_after=False):
         if use_session and self.session:
             s = self.session
-            ip, user, pw, https = s["ip"], s["user"], s["pw"], s["https"]
+            ip, user, pw = s["ip"], s["user"], s["pw"]
         else:
             vals = self.inputs()
             if not vals:
                 return
             ip, user, pw = vals  # may be a DNS name; resolved below
             # If we turned it on this session, turn off the same device/mode.
-            https = self.session["https"] if self.session else self.https.get()
             if self.session:
                 ip = self.session["ip"]
-        _, off_cmds, _, port, name = self.mode(https)
+        _, off_cmds, _, port, name = self.mode()
 
         def work():
             nonlocal ip
@@ -582,7 +569,7 @@ class App:
             self.set_status(f"Checking {ip} ...")
             dns = host if host != ip else reverse_dns(ip)
             self.log(f"Status {ip}: DNS name {dns}" if dns else f"Status {ip}: no DNS name")
-            return {p: port_open(ip, p) for p in (ssh_port, 80, 443)}
+            return {p: port_open(ip, p) for p in (ssh_port, 80)}
 
         def done(res, err):
             if err:
@@ -595,15 +582,12 @@ class App:
                 self.log(f"Status {ip}: {msg}")
                 self.set_status(f"{ip} is not reachable.", "error")
                 return
-            self.log(f"Status {ip}:  HTTP {onoff(res[80])}   HTTPS {onoff(res[443])}"
-                     f"   SSH {onoff(res[ssh_port])}")
+            self.log(f"Status {ip}:  HTTP {onoff(res[80])}   SSH {onoff(res[ssh_port])}")
             if self.session and self.session["ip"] == ip:
                 self.show_on_status()
             else:
-                web = res[80] or res[443]
-                self.set_status(
-                    f"{ip}:  HTTP {onoff(res[80])},  HTTPS {onoff(res[443])}",
-                    "ok" if web else "idle")
+                self.set_status(f"{ip}:  HTTP is {onoff(res[80])}",
+                                "ok" if res[80] else "idle")
 
         self.run_in_background(work, done)
 
@@ -618,7 +602,7 @@ class App:
         if self.session is None:
             self.root.destroy()
             return
-        name = self.mode(self.session["https"])[4]
+        name = self.mode()[4]
         ans = messagebox.askyesnocancel(
             APP_NAME, f"{name} is still ON at "
                       f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
