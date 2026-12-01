@@ -11,7 +11,8 @@ from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
 
-from makito_ssh import (MakitoError, MakitoSession, is_ip, port_open, resolve_ip, reverse_dns,
+import win_extras
+from makito_ssh import (MakitoError, MakitoSession, device_info_lines, is_ip, port_open, resolve_ip, reverse_dns,
                         run_commands, unreachable_message, wait_for_port,
                         wait_for_port_closed)
 
@@ -21,7 +22,11 @@ MAX_RECENT = 10
 DEFAULT_CONFIG = {
     "recent_ips": [],  # most recent first, max MAX_RECENT
     "users": {},       # IP -> username last used with it
-    "names": {},       # IP -> DNS name (shown in the list, opened in the browser)
+    "names": {},       # IP -> DNS name (shown in the list)
+    "nicknames": {},   # IP -> name the tech typed, e.g. "Studio B encoder"
+    "remember_password": True,  # passwords go to Windows Credential Manager
+    # Read-only command run after login to show model / firmware / serial.
+    "info_command": "haiversion",
     "username": "admin",
     "auto_off": "30 min",
     "ssh_port": 22,
@@ -35,10 +40,14 @@ DEFAULT_CONFIG = {
 AUTO_OFF_CHOICES = {"Off": 0, "15 min": 15, "30 min": 30, "1 hour": 60, "2 hours": 120}
 
 
-def _config_path():
-    base = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
+def app_dir():
+    """Folder of the exe (or this script) - settings and logs live here."""
+    return os.path.dirname(sys.executable if getattr(sys, "frozen", False)
                            else os.path.abspath(__file__))
-    return os.path.join(base, "makito_helper.json")
+
+
+def _config_path():
+    return os.path.join(app_dir(), "makito_helper.json")
 
 
 def resource_path(rel):
@@ -63,6 +72,7 @@ def load_config():
     cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
     cfg["users"] = dict(cfg.get("users") or {})
     cfg["names"] = dict(cfg.get("names") or {})
+    cfg["nicknames"] = dict(cfg.get("nicknames") or {})
     if cfg.get("auto_off") not in AUTO_OFF_CHOICES:
         cfg["auto_off"] = "30 min"
     return cfg
@@ -111,8 +121,8 @@ class App:
         T = THEME
 
         root.title(APP_NAME)
-        root.geometry("600x740")
-        root.minsize(560, 680)
+        root.geometry("620x820")
+        root.minsize(580, 760)
         root.configure(fg_color=T["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -152,11 +162,11 @@ class App:
             ctk.CTkLabel(card, text=text, text_color=T["muted"], font=(FONT, 12)).grid(
                 row=row, column=col, columnspan=colspan, sticky="w", padx=16, pady=(top, 2))
 
-        def entry(row, col, **kw):
+        def entry(row, col, colspan=1, **kw):
             e = ctk.CTkEntry(card, height=38, corner_radius=3, border_width=1,
                              fg_color=T["input"], border_color=T["border"],
                              text_color=T["text"], font=(FONT, 14), **kw)
-            e.grid(row=row, column=col, sticky="ew", padx=16)
+            e.grid(row=row, column=col, columnspan=colspan, sticky="ew", padx=16)
             return e
 
         # IP: type a new one (or a DNS name) or pick a recent device. "x" removes it.
@@ -188,19 +198,26 @@ class App:
         self.dns_hint.grid(row=2, column=0, columnspan=2, sticky="w", padx=16, pady=(4, 0))
         self.lookup_job = None
 
+        # Nickname: what the tech calls this unit, e.g. "Studio B encoder".
+        self.nick = tk.StringVar()
+        label("Nickname (optional)", 3, 0, 2, top=2)
+        nick_entry = entry(4, 0, colspan=2, textvariable=self.nick,
+                           placeholder_text='e.g. "Studio B encoder" or "Truck 3"')
+        nick_entry.bind("<FocusOut>", lambda e: self.save_nickname())
+
         users = self.cfg["users"]
         self.user = tk.StringVar(value=users.get(self.ip.get(), self.cfg.get("username", "admin")))
         self.pw = tk.StringVar()
-        label("Username", 3, 0, top=2)
-        label("Password", 3, 1, top=2)
-        entry(4, 0, textvariable=self.user)
-        self.pw_entry = entry(4, 1, textvariable=self.pw, show="\u2022")
+        label("Username", 5, 0)
+        label("Password", 5, 1)
+        entry(6, 0, textvariable=self.user)
+        self.pw_entry = entry(6, 1, textvariable=self.pw, show="\u2022")
         # When the IP matches a remembered one, fill in its username.
         self.ip.trace_add("write", lambda *a: self.on_ip_changed())
 
         # Options row
         opts = ctk.CTkFrame(card, fg_color="transparent")
-        opts.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 16))
+        opts.grid(row=7, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 16))
         cb = dict(font=(FONT, 12), text_color=T["muted"], checkbox_width=18,
                   checkbox_height=18, corner_radius=3, border_width=1,
                   border_color=T["border"], fg_color=T["accent"],
@@ -210,6 +227,10 @@ class App:
                         command=lambda: self.pw_entry.configure(
                             show="" if self.show_pw.get() else "•"), **cb
                         ).pack(side="left")
+        self.remember_pw = tk.BooleanVar(value=bool(self.cfg.get("remember_password", True)))
+        ctk.CTkCheckBox(opts, text="Remember password", variable=self.remember_pw,
+                        command=self.on_remember_pw_changed, **cb
+                        ).pack(side="left", padx=(18, 0))
         self.auto_off = tk.StringVar(value=self.cfg["auto_off"])
         ctk.CTkOptionMenu(opts, values=list(AUTO_OFF_CHOICES), variable=self.auto_off,
                           width=96, height=28, corner_radius=3, font=(FONT, 12),
@@ -238,14 +259,22 @@ class App:
             btns, text="Disconnect & Disable HTTP", height=44, font=(FONT, 14),
             command=self.on_disable, **secondary)
         self.off_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        row2 = ctk.CTkFrame(btns, fg_color="transparent")
+        row2.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        for c in range(3):
+            row2.columnconfigure(c, weight=1, uniform="r2")
         self.status_btn = ctk.CTkButton(
-            btns, text="Check Status", height=34, font=(FONT, 13),
+            row2, text="Check Status", height=34, font=(FONT, 13),
             command=self.on_check_status, **secondary)
-        self.status_btn.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(10, 0))
+        self.status_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.all_btn = ctk.CTkButton(
+            row2, text="Check All Devices", height=34, font=(FONT, 13),
+            command=self.on_check_all, **secondary)
+        self.all_btn.grid(row=0, column=1, sticky="ew", padx=6)
         self.reopen_btn = ctk.CTkButton(
-            btns, text="Reopen Web Page", height=34, font=(FONT, 13),
+            row2, text="Reopen Web Page", height=34, font=(FONT, 13),
             command=self.on_reopen, **secondary)
-        self.reopen_btn.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(10, 0))
+        self.reopen_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
 
         # ---- Status line ----
         st = ctk.CTkFrame(body, fg_color="transparent")
@@ -267,6 +296,8 @@ class App:
                                       state="disabled", wrap="word")
         self.log_box.pack(fill="both", expand=True)
 
+        self.logfile = win_extras.LogFile(app_dir())
+        self.logfile.write(f"===== {APP_NAME} started by {win_extras.who()} =====")
         root.bind("<Return>", lambda e: self.on_open())
         (self.pw_entry if self.ip.get() else self.ip_box).focus_set()
         self.refresh_buttons()
@@ -275,6 +306,8 @@ class App:
 
     # ---- helpers -------------------------------------------------------
     def log(self, msg):
+        self.logfile.write(msg)  # dated file in logs/ next to the exe
+
         def append():
             self.log_box.configure(state="normal")
             self.log_box.insert("end", time.strftime("%H:%M:%S  ") + msg + "\n")
@@ -291,7 +324,8 @@ class App:
 
     def refresh_buttons(self):
         normal = "disabled" if self.busy else "normal"
-        for b in (self.open_btn, self.off_btn, self.status_btn, self.remove_btn):
+        for b in (self.open_btn, self.off_btn, self.status_btn, self.all_btn,
+                  self.remove_btn):
             b.configure(state=normal)
         self.reopen_btn.configure(
             state="normal" if (self.session and not self.busy) else "disabled")
@@ -307,10 +341,13 @@ class App:
         return parts[0] if parts else ""
 
     def recent_display(self):
-        """Dropdown entries: "IP    dns-name" so techs recognise the device."""
-        names = self.cfg["names"]
-        return [f"{ip}   \u2014   {names[ip]}" if names.get(ip) else ip
-                for ip in self.cfg["recent_ips"]]
+        """Dropdown entries: "IP — nickname — dns-name" so techs recognise the device."""
+        out = []
+        for ip in self.cfg["recent_ips"]:
+            parts = [ip] + [x for x in (self.cfg["nicknames"].get(ip),
+                                        self.cfg["names"].get(ip)) if x]
+            out.append("   \u2014   ".join(parts))
+        return out
 
     def on_pick_recent(self, choice):
         self.ip.set(choice.split()[0] if choice.split() else "")
@@ -319,6 +356,11 @@ class App:
         host = self.host()
         if host in self.cfg["users"]:
             self.user.set(self.cfg["users"][host])
+        self.nick.set(self.cfg["nicknames"].get(host, ""))
+        if self.remember_pw.get() and is_ip(host):
+            saved = win_extras.get_password(host, self.user.get().strip() or "admin")
+            if saved:
+                self.pw.set(saved)
         # Look the DNS name up shortly after typing stops.
         if self.lookup_job:
             self.root.after_cancel(self.lookup_job)
@@ -347,24 +389,56 @@ class App:
         threading.Thread(target=lambda: (lambda t: self.root.after(0, lambda: show(t)))(work()),
                          daemon=True).start()
 
+    def save_nickname(self):
+        """Save the nickname as soon as the tech leaves the field (known devices)."""
+        ip = self.host()
+        if ip in self.cfg["recent_ips"]:
+            self.set_nickname(ip, self.nick.get())
+            self.ip_box.configure(values=self.recent_display())
+            save_config(self.cfg)
+
+    def set_nickname(self, ip, nick):
+        nick = nick.strip()
+        if nick:
+            self.cfg["nicknames"][ip] = nick
+        else:
+            self.cfg["nicknames"].pop(ip, None)
+
+    def on_remember_pw_changed(self):
+        self.cfg["remember_password"] = self.remember_pw.get()
+        save_config(self.cfg)
+        if not self.remember_pw.get():
+            for ip in self.cfg["recent_ips"]:  # forget every saved password
+                win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
+            self.log("Saved passwords removed from Windows Credential Manager.")
+
     def on_options_changed(self):
         self.cfg["auto_off"] = self.auto_off.get()
         save_config(self.cfg)
         if self.session:  # restart the countdown with the new setting
             self.start_timer()
 
-    def remember(self, ip, user, dns=None):
+    def remember(self, ip, user, dns=None, pw=None, nick=None):
+        """Save a device after a successful login: list order, names, user, password."""
         recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
+        dropped = recent[MAX_RECENT:]
         self.cfg["recent_ips"] = recent[:MAX_RECENT]
         self.cfg["users"][ip] = user
         if dns:
             self.cfg["names"][ip] = dns
         else:
             self.cfg["names"].pop(ip, None)
-        keep = self.cfg["recent_ips"]  # forget details of devices that dropped off
-        self.cfg["users"] = {k: v for k, v in self.cfg["users"].items() if k in keep}
-        self.cfg["names"] = {k: v for k, v in self.cfg["names"].items() if k in keep}
+        if nick is not None:
+            self.set_nickname(ip, nick)
+        for old in dropped:  # forget details of devices that dropped off
+            win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
+        keep = self.cfg["recent_ips"]
+        for key in ("users", "names", "nicknames"):
+            self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
+        if pw and self.remember_pw.get():
+            if not win_extras.save_password(ip, user, pw):
+                self.log("(could not save the password to Windows Credential Manager)")
         self.ip_box.configure(values=self.recent_display())
         save_config(self.cfg)
 
@@ -374,17 +448,23 @@ class App:
             (k for k, v in self.cfg["names"].items() if v == host), None)
         if not ip:
             return
+        win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
         self.cfg["recent_ips"].remove(ip)
-        self.cfg["users"].pop(ip, None)
-        self.cfg["names"].pop(ip, None)
+        for key in ("users", "names", "nicknames"):
+            self.cfg[key].pop(ip, None)
         save_config(self.cfg)
         self.ip_box.configure(values=self.recent_display())
         self.ip.set(self.cfg["recent_ips"][0] if self.cfg["recent_ips"] else "")
-        self.log(f"Removed {ip} from the recent list.")
+        self.log(f"Removed {ip} from the recent list (and its saved password).")
 
-    @staticmethod
-    def label_for(ip, dns):
-        return f"{dns} ({ip})" if dns else ip
+    def label_for(self, ip, dns=None):
+        """e.g. "Studio B encoder - cpenc5.example.com (10.1.2.3)"."""
+        dns = dns if dns is not None else self.cfg["names"].get(ip)
+        nick = self.cfg["nicknames"].get(ip, "")
+        if not nick and threading.current_thread() is threading.main_thread():
+            nick = self.nick.get().strip() if self.host() == ip else ""
+        name = " \u2014 ".join(x for x in (nick, dns) if x)
+        return f"{name} ({ip})" if name else ip
 
     def mode(self):
         """Commands, URL template, port and label for the web service."""
@@ -442,7 +522,7 @@ class App:
             if self.deadline and time.time() >= self.deadline:
                 self.deadline = None
                 self.log("Auto-off timer reached - turning the web interface off.")
-                self.disable(use_session=True)
+                self.disable(use_session=True, auto=True)
             else:
                 self.show_on_status()
         self.root.after(1000, self.tick)
@@ -463,6 +543,7 @@ class App:
             self.ip.set(self.session["ip"])
             return
         on_cmds, _, _, port, name = self.mode()
+        nick = self.nick.get()
 
         def work():
             ip = resolve_ip(host)
@@ -473,6 +554,15 @@ class App:
             # when the SSH session that started it closes (PuTTY left open works).
             ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=self.log)
             try:
+                info_cmd = (self.cfg.get("info_command") or "").strip()
+                if info_cmd:  # read-only: show model / firmware / serial
+                    try:
+                        info = ssh.run([info_cmd], check_errors=False, show=False)
+                        lines = device_info_lines(info)
+                        if lines:
+                            self.log("Device info:\n    " + "\n    ".join(lines))
+                    except Exception as exc:
+                        self.log(f"(could not read device info: {exc})")
                 ssh.run(on_cmds)
                 self.set_status(f"Waiting for the web server (port {port}) - up to 60 s ...")
                 t0 = time.time()
@@ -494,7 +584,8 @@ class App:
                 messagebox.showerror(APP_NAME, err)
                 return
             ip, dns, up, ssh = res
-            self.remember(ip, user, dns)
+            self.remember(ip, user, dns, pw, nick)
+            self.log(f"{name} ENABLED on {self.label_for(ip, dns)} by {win_extras.who()}")
             self.ip.set(ip)
             # The device said it started, so track it (Disconnect / auto-off work).
             self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw,
@@ -520,7 +611,7 @@ class App:
         self.log(f"Opening {url}")
         webbrowser.open(url)
 
-    def disable(self, use_session=False, quit_after=False):
+    def disable(self, use_session=False, quit_after=False, auto=False):
         if use_session and self.session:
             s = self.session
             ip, user, pw = s["ip"], s["user"], s["pw"]
@@ -565,17 +656,24 @@ class App:
                     if messagebox.askyesno(
                             APP_NAME, f"{err}\n\n{name} may still be ON. Close anyway?"):
                         self.root.destroy()
-                elif use_session:
+                elif auto:
                     self.deadline = time.time() + 60  # auto-off: retry in a minute
                     self.log("Auto-off will try again in 1 minute.")
+                    win_extras.notify(APP_NAME, f"Auto-off could NOT turn {name} off on "
+                                                f"{self.label_for(ip)}. Retrying in 1 minute.")
                 else:
                     messagebox.showerror(APP_NAME, err)
                 return
             self.session = None
             self.deadline = None
-            self.remember(ip, user, self.cfg["names"].get(ip))
-            where = self.label_for(ip, self.cfg["names"].get(ip))
+            self.remember(ip, user, self.cfg["names"].get(ip), pw)
+            where = self.label_for(ip)
             self.log(f"{name} is OFF at {where} (port {port} closed). Disconnected.")
+            self.log(f"{name} DISABLED on {where} "
+                     f"{'by auto-off timer' if auto else 'by ' + win_extras.who()}")
+            if auto:
+                win_extras.notify(APP_NAME, f"Auto-off turned {name} off on {where}. "
+                                            "The web page will no longer load.")
             self.set_status(f"{name} is OFF at {where}. Disconnected.", "idle")
             self.refresh_buttons()
             if quit_after:
@@ -624,6 +722,46 @@ class App:
             else:
                 self.set_status(f"{ip}:  HTTP is {onoff(res[80])}",
                                 "ok" if res[80] else "idle")
+
+        self.run_in_background(work, done)
+
+    def on_check_all(self):
+        """Check HTTP on every saved device at once, to catch units left open."""
+        if self.busy:
+            return
+        ips = list(self.cfg["recent_ips"])
+        if not ips:
+            messagebox.showinfo(APP_NAME, "No saved devices yet.")
+            return
+        ssh_port = int(self.cfg["ssh_port"])
+
+        def work():
+            from concurrent.futures import ThreadPoolExecutor
+            self.set_status(f"Checking {len(ips)} devices ...")
+            check = lambda ip: (ip, port_open(ip, 80), port_open(ip, ssh_port))
+            with ThreadPoolExecutor(max_workers=len(ips)) as pool:
+                return list(pool.map(check, ips))
+
+        def done(res, err):
+            if err:
+                self.set_status("Check failed.", "error")
+                self.log("ERROR: " + err)
+                return
+            self.log(f"Status of all {len(res)} saved devices:")
+            left_on, unreachable = [], []
+            for ip, http, ssh in res:
+                state = "HTTP ON" if http else ("HTTP off" if ssh else "not reachable")
+                self.log(f"    {state:<14} {self.label_for(ip)}")
+                if http:
+                    left_on.append(self.label_for(ip))
+                elif not ssh:
+                    unreachable.append(ip)
+            if left_on:
+                self.set_status(f"{len(left_on)} of {len(res)} devices have HTTP ON.", "error")
+                messagebox.showwarning(APP_NAME, "HTTP is ON on:\n\n" + "\n".join(left_on))
+            else:
+                extra = f" ({len(unreachable)} not reachable)" if unreachable else ""
+                self.set_status(f"HTTP is off on all reachable devices{extra}.", "idle")
 
         self.run_in_background(work, done)
 

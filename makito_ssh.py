@@ -212,8 +212,12 @@ class MakitoSession:
         return (self.transport is not None and self.transport.is_active()
                 and not self.chan.closed)
 
-    def run(self, commands):
-        """Run each command, answering y/n questions. Raises MakitoError if rejected."""
+    def run(self, commands, check_errors=True, show=True):
+        """Run each command, answering y/n questions.
+
+        Raises MakitoError if a reply looks like an error (unless check_errors=False).
+        show=False keeps the reply out of the log (it is still returned).
+        """
         output_all = []
         chan, prompt, log = self.chan, self.prompt, self.log
         for cmd in commands:
@@ -235,10 +239,10 @@ class MakitoSession:
                      if l.strip() and l.strip() not in (cmd.strip(), prompt)
                      and not PROMPT_LIKE.match(l.strip())]
             out = "\n".join(shown).strip()
-            if out:
+            if out and show:
                 log(out)
             output_all.append(out)
-            if ERROR_PATTERNS.search(out):
+            if check_errors and ERROR_PATTERNS.search(out):
                 raise MakitoError(f'The device rejected "{cmd}". See the log for details.')
         return "\n".join(output_all)
 
@@ -255,6 +259,18 @@ class MakitoSession:
         self.transport = None
         if not quiet:
             self.log("Logged out of SSH.")
+
+
+# Lines of "haiversion" output worth showing so the tech can confirm the box.
+INFO_KEYS = re.compile(r"(card type|part number|serial|firmware|version|build|product|model)",
+                       re.IGNORECASE)
+
+
+def device_info_lines(text, limit=8):
+    """Pick the interesting lines (model, part number, serial, firmware) from haiversion."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    picked = [l for l in lines if INFO_KEYS.search(l) and not PROMPT_LIKE.match(l)]
+    return picked[:limit] if picked else lines[:limit]
 
 
 def run_commands(host, username, password, commands, port=22, log=print,

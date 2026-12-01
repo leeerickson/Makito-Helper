@@ -6,10 +6,11 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 
 ## How it works
 
-1. Pick a recent device from the dropdown (the last 10 are remembered, shown as `IP — DNS name`) or type an IP or DNS name. The DNS name of the IP shows under the box, and the username last used with that device is filled in. Enter the password.
+1. Pick a recent device from the dropdown (the last 10 are remembered, shown as `IP — nickname — DNS name`) or type an IP or DNS name. The DNS name shows under the box; the nickname, username and saved password are filled in. Optionally type a **nickname** (e.g. "Studio B encoder").
 2. Click **Enable HTTP & Open Web UI**. The app:
    - checks the Makito is reachable (with a clear message if it isn't)
-   - logs in over SSH and runs `service http start`
+   - logs in over SSH, runs `haiversion` and shows the model, part number, serial number and firmware in the log so you can confirm it's the right box
+   - runs `service http start`
    - looks up the device's DNS name and remembers it (shown in the recent list)
    - waits up to 60 s for the web server to answer, then opens `http://<ip>/` in your browser
    - **stays logged in** while HTTP is on (the Makito web server can stop when the SSH session that started it closes, just like closing a PuTTY window)
@@ -19,14 +20,16 @@ Other controls:
 
 | Control | What it does |
 |---|---|
-| **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line. Set to *Off* to disable. |
+| **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line, and a Windows notification pops up when it fires. Set to *Off* to disable. |
+| **Remember password** | Saves each device's password in Windows Credential Manager (under "MakitoHelper"), never in the settings file. Untick to delete all saved passwords. |
+| **Check All Devices** | Checks HTTP on all saved devices at once and warns if any were left on. |
 | **Check Status** | Checks from your PC whether HTTP (port 80) and SSH answer. Changes nothing on the device. |
 | **Reopen Web Page** | Opens the web page again without logging in to the Makito. |
 | **✕** next to the IP | Removes that IP from the recent list. |
 
 If you close the window while the web interface is on, the app asks whether to turn it off first.
 
-Everything the device prints shows up in the activity log.
+Everything the device prints shows up in the activity log. The log is also saved to `logs\MakitoHelper_YYYY-MM-DD.log` next to the exe, including which Windows user enabled or disabled HTTP on which device and when.
 
 ## Getting the .exe
 
@@ -44,6 +47,7 @@ The app saves `makito_helper.json` next to the exe the first time you connect (i
 | `http_off_commands` | `["service http stop"]` | CLI commands run to turn HTTP off |
 | `ssh_port` | `22` | SSH port |
 | `web_url` | `http://{ip}/` | Page opened in the browser |
+| `info_command` | `haiversion` | Read-only command whose model/serial/firmware lines are logged on connect (`""` to skip) |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 
