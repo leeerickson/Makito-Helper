@@ -16,9 +16,12 @@ ERROR_PATTERNS = re.compile(
 )
 
 
-# A question the CLI may ask before acting, e.g. "Are you sure? [y/N]".
-CONFIRM_PATTERN = re.compile(r"(\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|continue\?|are you sure)\s*:?\s*$",
-                             re.IGNORECASE)
+# A question the CLI may ask before acting. Makito X asks e.g.
+#   "Are you sure you want to do this? (y,N):"
+# so accept (y/n) (y,N) [Y/n] (yes/no) etc., or a line ending in "are you sure?".
+CONFIRM_PATTERN = re.compile(
+    r"([(\[]\s*y(es)?\s*[/,|]\s*n(o)?\s*[)\]]\s*[:?]?|are you sure[^\n]*\?|continue\s*\?)\s*$",
+    re.IGNORECASE)
 
 
 class MakitoError(Exception):
@@ -51,6 +54,12 @@ def _read_until_prompt(chan, prompt, timeout=60.0, idle_fallback=4.0):
             if not prompt and buf and time.time() - last >= idle_fallback:
                 break
             time.sleep(0.05)
+    if prompt and not chan.closed:
+        # Prompt never came back: the device is stuck or waiting for input.
+        last = (buf.strip().splitlines() or [""])[-1]
+        raise MakitoError(
+            "The device did not finish the command - it may be waiting for input.\n"
+            f'Last thing it printed: "{last}"')
     return buf, False
 
 
