@@ -74,7 +74,7 @@ If your firmware uses different commands (for example, if it needs `service http
 
 ## Releases
 
-Bump `__version__` in `version.py`, commit, then push a matching tag (e.g. `git tag v1.1.0 && git push origin v1.1.0`). GitHub Actions builds the exe and publishes it on the repository's **Releases** page.
+Bump `__version__` in `version.py` and commit to `main`. Then either push a matching tag (`git tag v1.1.0 && git push origin v1.1.0`) or create a release on GitHub (*Releases > Draft a new release*, new tag `v1.1.0` on `main`, *Publish*). GitHub Actions builds the exe and attaches it to the release.
 
 ### Code signing
 

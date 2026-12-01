@@ -9,6 +9,8 @@ on:
       - "requirements*.txt"
       - ".github/workflows/build.yml"
     tags: ["v*"]       # pushing a tag like v1.0.0 publishes a GitHub Release
+  release:
+    types: [published]  # a release created on GitHub gets the exe attached
   workflow_dispatch:
 
 permissions:
@@ -46,13 +48,18 @@ jobs:
           name: MakitoHelper
           path: dist/MakitoHelper.exe
 
-      # Tag builds: publish a GitHub Release with the exe attached.
+      # Tag / release builds: attach the exe to the GitHub Release (create it if needed).
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/MakitoHelper.exe --title "Makito Helper $GITHUB_REF_NAME" --generate-notes
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/MakitoHelper.exe --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/MakitoHelper.exe --title "Makito Helper $GITHUB_REF_NAME" --generate-notes
+          fi
 
       # Branch builds: also commit the exe into release/ on that branch.
       - name: Commit exe to branch
