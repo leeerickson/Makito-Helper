@@ -154,53 +154,68 @@ def unreachable_message(host, port):
             "Check the IP address and the network connection.")
 
 
-def run_commands(host, username, password, commands, port=22, log=print,
-                 timeout=10.0):
-    """SSH into the device, log in, and run each command in an interactive shell.
+class MakitoSession:
+    """A logged-in interactive SSH shell on the Makito.
 
-    Returns the combined output. Raises MakitoError on connection/login problems
-    or if a command's output looks like an error.
+    Can stay open between commands - the Makito web server may stop when the
+    SSH session that started it closes, so the app keeps this open while
+    HTTP is on (like leaving a PuTTY window open).
     """
-    log(f"Connecting to {host}:{port} ...")
-    try:
-        sock = socket.create_connection((host, port), timeout=5)
-    except OSError as exc:
-        raise MakitoError(unreachable_message(host, port)) from exc
 
-    transport = paramiko.Transport(sock)
-    try:
-        transport.banner_timeout = timeout
-        transport.start_client(timeout=timeout)
-        # Makito units are on private networks with self-generated host keys,
-        # so the host key is accepted without checking.
+    def __init__(self, host, username, password, port=22, log=print, timeout=10.0):
+        self.host, self.log, self.timeout = host, log, timeout
+        log(f"Connecting to {host}:{port} ...")
         try:
-            transport.auth_password(username, password)
-        except (paramiko.BadAuthenticationType, paramiko.AuthenticationException):
-            # Some firmware only offers keyboard-interactive login.
-            transport.auth_interactive(
-                username, lambda title, instr, prompts: [password] * len(prompts)
-            )
-        if not transport.is_authenticated():
-            raise paramiko.AuthenticationException()
-    except paramiko.AuthenticationException as exc:
-        transport.close()
-        raise MakitoError("Login failed - check the username and password.") from exc
-    except (paramiko.SSHException, OSError) as exc:
-        transport.close()
-        raise MakitoError(f"SSH error talking to {host}: {exc}") from exc
+            sock = socket.create_connection((host, port), timeout=5)
+        except OSError as exc:
+            raise MakitoError(unreachable_message(host, port)) from exc
 
-    log("Logged in.")
-    output_all = []
-    try:
-        chan = transport.open_session(timeout=timeout)
-        chan.get_pty(width=200, height=50)
-        chan.invoke_shell()
-        banner = _read_until_idle(chan, idle=1.0, timeout=timeout)
+        transport = paramiko.Transport(sock)
+        try:
+            transport.banner_timeout = timeout
+            transport.start_client(timeout=timeout)
+            # Makito units are on private networks with self-generated host keys,
+            # so the host key is accepted without checking.
+            try:
+                transport.auth_password(username, password)
+            except (paramiko.BadAuthenticationType, paramiko.AuthenticationException):
+                # Some firmware only offers keyboard-interactive login.
+                transport.auth_interactive(
+                    username, lambda title, instr, prompts: [password] * len(prompts))
+            if not transport.is_authenticated():
+                raise paramiko.AuthenticationException()
+        except paramiko.AuthenticationException as exc:
+            transport.close()
+            raise MakitoError("Login failed - check the username and password.") from exc
+        except (paramiko.SSHException, OSError) as exc:
+            transport.close()
+            raise MakitoError(f"SSH error talking to {host}: {exc}") from exc
+
+        self.transport = transport
+        log("Logged in.")
+        try:
+            transport.set_keepalive(30)  # keep long-lived sessions from timing out
+            self.chan = transport.open_session(timeout=timeout)
+            self.chan.get_pty(width=200, height=50)
+            self.chan.invoke_shell()
+            banner = _read_until_idle(self.chan, idle=1.0, timeout=timeout)
+        except Exception as exc:
+            self.close(quiet=True)
+            raise MakitoError(f"SSH error talking to {host}: {exc}") from exc
         if banner.strip():
             log(banner.strip())
-        # The last line the device printed is its prompt, e.g. "admin@makito:~#".
+        # The last line the device printed is its prompt, e.g. "admin@makito:~$".
         lines = [l.strip() for l in banner.splitlines() if l.strip()]
-        prompt = lines[-1] if lines else ""
+        self.prompt = lines[-1] if lines else ""
+
+    def alive(self):
+        return (self.transport is not None and self.transport.is_active()
+                and not self.chan.closed)
+
+    def run(self, commands):
+        """Run each command, answering y/n questions. Raises MakitoError if rejected."""
+        output_all = []
+        chan, prompt, log = self.chan, self.prompt, self.log
         for cmd in commands:
             log(f"> {cmd}")
             chan.send(cmd + "\n")
@@ -217,24 +232,39 @@ def run_commands(host, username, password, commands, port=22, log=print,
                 log("(warning: the device did not show its prompt again within 60 s)")
             # Drop the echoed command and the prompt line from the output.
             shown = [l for l in out.splitlines()
-                     if l.strip() and l.strip() not in (cmd.strip(), prompt)]
+                     if l.strip() and l.strip() not in (cmd.strip(), prompt)
+                     and not PROMPT_LIKE.match(l.strip())]
             out = "\n".join(shown).strip()
             if out:
                 log(out)
             output_all.append(out)
             if ERROR_PATTERNS.search(out):
-                raise MakitoError(
-                    f'The device rejected "{cmd}". See the log for details.'
-                )
+                raise MakitoError(f'The device rejected "{cmd}". See the log for details.')
+        return "\n".join(output_all)
+
+    def close(self, quiet=False):
+        if self.transport is None:
+            return
         try:
-            chan.send("exit\n")
-            time.sleep(0.5)  # let the device process the logout cleanly
+            if not self.chan.closed:
+                self.chan.send("exit\n")
+                time.sleep(0.5)  # let the device process the logout cleanly
         except Exception:
             pass
+        self.transport.close()
+        self.transport = None
+        if not quiet:
+            self.log("Logged out of SSH.")
+
+
+def run_commands(host, username, password, commands, port=22, log=print,
+                 timeout=10.0):
+    """Log in, run the commands, log out. Returns the combined output."""
+    session = MakitoSession(host, username, password, port, log, timeout)
+    try:
+        return session.run(commands)
     finally:
-        transport.close()
-        log("Disconnected.")
-    return "\n".join(output_all)
+        session.close()
 
 
 def port_open(host, port, timeout=2.0):

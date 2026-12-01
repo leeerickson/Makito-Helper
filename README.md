@@ -11,8 +11,9 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
    - checks the Makito is reachable (with a clear message if it isn't)
    - logs in over SSH and runs `service http start`
    - looks up the device's DNS name and remembers it (shown in the recent list)
-   - waits for the web server to answer, then opens `http://<ip>/` in your browser
-3. When you're done, click **Disconnect & Disable HTTP**. The app logs in again, runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
+   - waits up to 60 s for the web server to answer, then opens `http://<ip>/` in your browser
+   - **stays logged in** while HTTP is on (the Makito web server can stop when the SSH session that started it closes, just like closing a PuTTY window)
+3. When you're done, click **Disconnect & Disable HTTP**. The app uses the open SSH session (or logs in again if it dropped), runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
 
 Other controls:
 

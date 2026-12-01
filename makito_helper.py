@@ -11,7 +11,7 @@ from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
 
-from makito_ssh import (MakitoError, is_ip, port_open, resolve_ip, reverse_dns,
+from makito_ssh import (MakitoError, MakitoSession, is_ip, port_open, resolve_ip, reverse_dns,
                         run_commands, unreachable_message, wait_for_port,
                         wait_for_port_closed)
 
@@ -434,6 +434,11 @@ class App:
     def tick(self):
         """Runs every second: updates the countdown and fires auto-off."""
         if self.session and not self.busy:
+            ssh = self.session.get("ssh")
+            if ssh and not self.session["ssh_lost"] and not ssh.alive():
+                self.session["ssh_lost"] = True
+                self.log("WARNING: the SSH session to the Makito closed. The web page "
+                         "may stop working. Disconnect will log in again to turn HTTP off.")
             if self.deadline and time.time() >= self.deadline:
                 self.deadline = None
                 self.log("Auto-off timer reached - turning the web interface off.")
@@ -464,11 +469,23 @@ class App:
             dns = host if host != ip else reverse_dns(ip)
             self.log(f"DNS name for {ip}: {dns}" if dns else f"No DNS name for {ip}.")
             self.set_status(f"Turning {name} on at {self.label_for(ip, dns)} ...")
-            run_commands(ip, user, pw, on_cmds,
-                         port=int(self.cfg["ssh_port"]), log=self.log)
-            self.set_status("Waiting for the web server to come up ...")
-            up = wait_for_port(ip, port, timeout=20)
-            return ip, dns, up
+            # Stay logged in while HTTP is on: the Makito web server can stop
+            # when the SSH session that started it closes (PuTTY left open works).
+            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=self.log)
+            try:
+                ssh.run(on_cmds)
+                self.set_status(f"Waiting for the web server (port {port}) - up to 60 s ...")
+                t0 = time.time()
+                up = wait_for_port(ip, port, timeout=60)
+            except Exception:
+                ssh.close()
+                raise
+            if up:
+                self.log(f"Port {port} answered after {time.time() - t0:.0f} s. "
+                         "Staying logged in until you disconnect.")
+            else:
+                self.log(f"Port {port} did not answer within 60 s.")
+            return ip, dns, up, ssh
 
         def done(res, err):
             if err:
@@ -476,15 +493,23 @@ class App:
                 self.log("ERROR: " + err)
                 messagebox.showerror(APP_NAME, err)
                 return
-            ip, dns, up = res
-            if not up:
-                self.log(f"Port {port} did not answer yet; opening the browser anyway.")
+            ip, dns, up, ssh = res
             self.remember(ip, user, dns)
             self.ip.set(ip)
-            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw}
-            self.open_browser()
+            # The device said it started, so track it (Disconnect / auto-off work).
+            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw,
+                            "ssh": ssh, "ssh_lost": False}
             self.start_timer()
             self.refresh_buttons()
+            if up:
+                self.open_browser()
+                return
+            self.set_status(f"{name} started but the web page is not answering.", "error")
+            messagebox.showwarning(
+                APP_NAME, "The Makito reported that HTTP started, but nothing answered on "
+                          f"port {port} within 60 seconds.\n\nTry Reopen Web Page in a "
+                          "minute. If it still fails, send the activity log to whoever "
+                          "maintains this app.")
 
         self.run_in_background(work, done)
 
@@ -509,12 +534,23 @@ class App:
                 ip = self.session["ip"]
         _, off_cmds, _, port, name = self.mode()
 
+        held = self.session.get("ssh") if self.session else None
+
         def work():
             nonlocal ip
             ip = resolve_ip(ip)
             self.set_status(f"Turning {name} off at {ip} ...")
-            run_commands(ip, user, pw, off_cmds,
-                         port=int(self.cfg["ssh_port"]), log=self.log)
+            if held and held.alive():
+                self.log("Using the open SSH session.")
+                try:
+                    held.run(off_cmds)
+                finally:
+                    held.close()
+            else:
+                if held:
+                    held.close(quiet=True)
+                run_commands(ip, user, pw, off_cmds,
+                             port=int(self.cfg["ssh_port"]), log=self.log)
             self.set_status(f"Checking that {name} is off ...")
             if not wait_for_port_closed(ip, port, timeout=20):
                 raise MakitoError(
@@ -606,7 +642,8 @@ class App:
         ans = messagebox.askyesnocancel(
             APP_NAME, f"{name} is still ON at "
                       f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
-                      "Turn it off before closing?")
+                      "Turn it off before closing?\n\n(If you choose No, closing the app "
+                      "logs out of SSH, which may also stop the web page.)")
         if ans is None:
             return
         if ans:
