@@ -1,4 +1,5 @@
 """Makito Helper - turn the HTTP web UI of a Haivision Makito on and off over SSH."""
+import csv
 import json
 import os
 import sys
@@ -23,7 +24,9 @@ APP_TITLE = f"{APP_NAME} v{__version__}"
 MAX_RECENT = 10
 
 DEFAULT_CONFIG = {
-    "recent_ips": [],  # most recent first, max MAX_RECENT
+    "recent_ips": [],  # most recent first, max MAX_RECENT (picks the startup device)
+    "devices": [],     # every saved device (added, connected or imported) until removed
+    "types": {},       # IP -> "Encoder" / "Decoder" (from an imported CSV)
     "users": {},       # IP -> username last used with it
     "names": {},       # IP -> DNS name (shown in the list)
     "nicknames": {},   # IP -> name the tech typed, e.g. "Studio B encoder"
@@ -104,6 +107,8 @@ def load_config():
     for old in ("use_https", "https_on_commands", "https_off_commands", "https_url"):
         cfg.pop(old, None)  # HTTPS support was removed
     cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
+    cfg["devices"] = list(dict.fromkeys(list(cfg.get("devices") or []) + cfg["recent_ips"]))
+    cfg["types"] = dict(cfg.get("types") or {})
     cfg["users"] = dict(cfg.get("users") or {})
     cfg["names"] = dict(cfg.get("names") or {})
     cfg["nicknames"] = dict(cfg.get("nicknames") or {})
@@ -380,6 +385,12 @@ class App:
         bottom = ctk.CTkFrame(side, fg_color="transparent")
         bottom.pack(side="bottom", fill="x", padx=14, pady=14)
         bottom.columnconfigure((0, 1), weight=1, uniform="sb")
+        ctk.CTkButton(bottom, text="Import CSV\u2026", height=28, font=(FONT, 12),
+                      command=self.on_import_csv, **self.secondary).grid(
+            row=1, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
+        ctk.CTkButton(bottom, text="Export CSV\u2026", height=28, font=(FONT, 12),
+                      command=self.on_export_csv, **self.secondary).grid(
+            row=1, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
         ctk.CTkButton(bottom, text="＋  Add device", height=32, font=(FONT, 12),
                       command=self.add_new, **self.secondary).grid(row=0, column=0, sticky="ew",
                                                                      padx=(0, 4))
@@ -745,7 +756,9 @@ class App:
     def remember(self, ip, user, dns=None, pw=None, nick=None):
         """Save a device after a successful login: list order, names, user, password."""
         recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
-        dropped = [x for x in recent[MAX_RECENT:] if x not in self.active]
+        if ip not in self.cfg["devices"]:
+            self.cfg["devices"].append(ip)
+        dropped = []  # saved devices are kept until removed
         self.cfg["recent_ips"] = recent[:MAX_RECENT]
         self.cfg["users"][ip] = user
         if dns:
@@ -756,7 +769,7 @@ class App:
             self.set_nickname(ip, nick)
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
-        keep = set(self.cfg["recent_ips"]) | set(self.active)
+        keep = set(self.cfg["devices"]) | set(self.cfg["recent_ips"]) | set(self.active)
         for key in ("users", "names", "nicknames", "device_info", "net_info"):
             self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
@@ -768,14 +781,24 @@ class App:
 
     def on_remove_ip(self):
         host = self.host()
-        ip = host if host in self.cfg["recent_ips"] else next(
+        saved = set(self.cfg["devices"]) | set(self.cfg["recent_ips"])
+        ip = host if host in saved else next(
             (k for k, v in self.cfg["names"].items() if v == host), None)
         if not ip:
             return
+        if not messagebox.askyesno(APP_NAME, f"Remove {self.label_for(ip)} from the list?\n\n"
+                                             "Its saved password and group memberships are "
+                                             "removed too. The device itself is not changed."):
+            return
         win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
-        self.cfg["recent_ips"].remove(ip)
+        for key in ("recent_ips", "devices"):
+            if ip in self.cfg[key]:
+                self.cfg[key].remove(ip)
+        for members in self.cfg["groups"].values():
+            if ip in members:
+                members.remove(ip)
         if ip not in self.active:
-            for key in ("users", "names", "nicknames", "device_info", "net_info"):
+            for key in ("users", "names", "nicknames", "device_info", "net_info", "types"):
                 self.cfg[key].pop(ip, None)
         save_config(self.cfg)
         self.log(f"Removed {ip} from the list (and its saved password).")
@@ -847,8 +870,9 @@ class App:
 
     def go_home(self):
         """Select the most recent device, or the Add form if there are none."""
-        if self.cfg["recent_ips"]:
-            self.select_device(self.cfg["recent_ips"][0])
+        saved = self.cfg["recent_ips"] or self.filtered_devices() or self.cfg["devices"]
+        if saved:
+            self.select_device(saved[0])
         else:
             self.add_new()
 
@@ -1498,16 +1522,16 @@ class App:
     AUTO_GROUPS = {"All encoders (auto)": "Encoder", "All decoders (auto)": "Decoder"}
 
     def device_type(self, ip):
-        """ "Encoder" / "Decoder" from the haiversion card type, if known."""
+        """ "Encoder" / "Decoder" from the haiversion card type (or an imported CSV)."""
         text = " ".join(self.cfg["device_info"].get(ip, {}).get("lines", [])).lower()
         if "decoder" in text:
             return "Decoder"
         if "encoder" in text:
             return "Encoder"
-        return ""
+        return self.cfg["types"].get(ip, "")
 
     def known_devices(self):
-        return list(dict.fromkeys(self.cfg["recent_ips"] + list(self.active)
+        return list(dict.fromkeys(self.cfg["devices"] + self.cfg["recent_ips"] + list(self.active)
                                   + [ip for g in self.cfg["groups"].values() for ip in g]))
 
     def group_members(self, name):
@@ -1579,6 +1603,156 @@ class App:
 
     def open_group_editor(self, new=False):
         GroupEditor(self, new)
+
+    # ---- CSV import / export -------------------------------------------
+    CSV_COLUMNS = ["ip", "nickname", "username", "groups", "type"]
+    CSV_ALIASES = {"ip": ("ip", "ip address", "address", "host", "hostname", "dns", "dns name"),
+                   "nickname": ("nickname", "name", "label", "description"),
+                   "username": ("username", "user", "login"),
+                   "groups": ("groups", "group"),
+                   "type": ("type", "kind", "device type")}
+
+    def read_csv(self, path):
+        """Rows as dicts with our column names. Raises MakitoError on a bad file."""
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                sample = f.read(4096)
+                f.seek(0)
+                try:
+                    dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+                except csv.Error:
+                    dialect = csv.excel
+                reader = csv.DictReader(f, dialect=dialect)
+                cols = {}
+                for h in reader.fieldnames or []:
+                    key = (h or "").strip().lower()
+                    for ours, names in self.CSV_ALIASES.items():
+                        if key in names and ours not in cols:
+                            cols[ours] = h
+                if "ip" not in cols:
+                    raise MakitoError("The CSV needs a header row with an \"ip\" column.\n\n"
+                                      "Expected columns: " + ", ".join(self.CSV_COLUMNS))
+                rows = []
+                for n, r in enumerate(reader, start=2):
+                    row = {k: (r.get(h) or "").strip() for k, h in cols.items()}
+                    if row.get("ip"):
+                        row["line"] = n
+                        rows.append(row)
+                return rows
+        except OSError as exc:
+            raise MakitoError(f"Could not read {path}: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise MakitoError("The file isn't a text CSV (save it from Excel as "
+                              "\"CSV UTF-8\").") from exc
+
+    def on_import_csv(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Import devices from CSV",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
+        if path:
+            self.import_csv(path)
+
+    def import_csv(self, path):
+        try:
+            rows = self.read_csv(path)
+        except MakitoError as exc:
+            messagebox.showerror(APP_NAME, str(exc))
+            return
+        if not rows:
+            messagebox.showinfo(APP_NAME, "No devices found in that file.")
+            return
+
+        def work():
+            self.set_status(f"Importing {len(rows)} devices (looking up DNS names) ...")
+            from concurrent.futures import ThreadPoolExecutor
+
+            def resolve(row):
+                host = row["ip"]
+                try:
+                    ip = resolve_ip(host)
+                except MakitoError:
+                    return row, None, None
+                return row, ip, (host if host != ip else reverse_dns(ip, timeout=2.0))
+
+            with ThreadPoolExecutor(max_workers=min(16, len(rows))) as pool:
+                return list(pool.map(resolve, rows))
+
+        def done(results, err):
+            if err:
+                self.fail(err)
+                return
+            added, updated, skipped, new_groups = 0, 0, [], set()
+            for row, ip, dns in results:
+                if not ip:
+                    skipped.append(f"line {row['line']}: \"{row['ip']}\" not found in DNS")
+                    continue
+                if ip in self.cfg["devices"]:
+                    updated += 1
+                else:
+                    self.cfg["devices"].append(ip)
+                    added += 1
+                if dns:
+                    self.cfg["names"][ip] = dns
+                if row.get("nickname"):
+                    self.cfg["nicknames"][ip] = row["nickname"]
+                if row.get("username"):
+                    self.cfg["users"][ip] = row["username"]
+                kind = row.get("type", "").lower()
+                if kind.startswith("enc"):
+                    self.cfg["types"][ip] = "Encoder"
+                elif kind.startswith("dec"):
+                    self.cfg["types"][ip] = "Decoder"
+                for g in [x.strip() for x in row.get("groups", "").replace("|", ";").split(";")]:
+                    if not g or g in self.AUTO_GROUPS:
+                        continue
+                    if g not in self.cfg["groups"]:
+                        self.cfg["groups"][g] = []
+                        new_groups.add(g)
+                    if ip not in self.cfg["groups"][g]:
+                        self.cfg["groups"][g].append(ip)
+            save_config(self.cfg)
+            self.refresh_sidebar()
+            if self.sel[0] == "new" and self.cfg["devices"]:
+                self.go_home()
+            msg = f"Imported from {os.path.basename(path)}:\n\n{added} new device(s), {updated} updated"
+            if new_groups:
+                msg += f"\n{len(new_groups)} new group(s): " + ", ".join(sorted(new_groups))
+            if skipped:
+                msg += f"\n\nSkipped {len(skipped)}:\n" + "\n".join(skipped[:15])
+            msg += ("\n\nPasswords are not imported - you'll be asked once per device, "
+                    "then they're saved in Windows Credential Manager.")
+            self.log(msg.replace("\n\n", " - ").replace("\n", "; "))
+            self.set_status(f"Imported {added} new and {updated} updated device(s).",
+                            "error" if skipped else "idle")
+            (messagebox.showwarning if skipped else messagebox.showinfo)(APP_NAME, msg)
+
+        self.run_in_background(work, done)
+
+    def on_export_csv(self):
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="Export devices to CSV", defaultextension=".csv",
+            initialfile="makito_devices.csv", filetypes=[("CSV files", "*.csv")])
+        if path:
+            self.export_csv(path)
+
+    def export_csv(self, path):
+        devices = self.known_devices()
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(self.CSV_COLUMNS)
+                for ip in devices:
+                    groups = [g for g, m in sorted(self.cfg["groups"].items()) if ip in m]
+                    w.writerow([ip, self.cfg["nicknames"].get(ip, ""),
+                                self.cfg["users"].get(ip, ""), ";".join(groups),
+                                self.device_type(ip)])
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, f"Could not write {path}: {exc}")
+            return
+        self.log(f"Exported {len(devices)} devices to {path}")
+        self.set_status(f"Exported {len(devices)} devices (no passwords).", "idle")
 
     # ---- checks --------------------------------------------------------
     def probe(self, ip):

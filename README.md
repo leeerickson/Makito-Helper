@@ -26,6 +26,32 @@ Other behaviour:
 - *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** (always under the Groups list) and change them with **Edit Group...**.
 - Closing the window while devices are on offers to turn them all off first.
 
+## Importing devices from a CSV
+
+Click **Import CSV...** (bottom of the device list). The file needs a header row; only `ip` is required:
+
+```
+ip,nickname,username,groups,type
+10.234.104.251,Studio B encoder,admin,Studio B;Control Room,Encoder
+cpenc7.example.com,Truck 3,admin,Trucks,Encoder
+10.234.104.30,Control Rm decoder,admin,Control Room,Decoder
+```
+
+| Column | Meaning |
+|---|---|
+| `ip` | IP address or DNS name (DNS names are looked up; the device is saved by IP and the name remembered) |
+| `nickname` | Name shown in the list, e.g. "Studio B encoder" |
+| `username` | SSH login for that device (blank = the default) |
+| `groups` | One or more group names separated by `;` - groups are created as needed |
+| `type` | `Encoder` or `Decoder` (sets the ENC/DEC badge and the automatic groups before the first connect) |
+
+- Headers like `IP Address`, `Name`, `User`, `Group` are recognised too; commas or semicolons both work (Excel "CSV UTF-8" is fine).
+- Re-importing updates existing devices (matched by IP) instead of duplicating them.
+- **Passwords are never imported** - you're asked once per device, then they're kept in Windows Credential Manager.
+- **Export CSV...** writes the same format (without passwords) so techs can share one device list. A template is in `docs/devices_template.csv`.
+
+Saved devices stay in the list until you remove them (Login tab > **Remove from list**).
+
 ## Getting the .exe
 
 - **From GitHub (recommended):** open the repository's **Releases** page and download `MakitoHelper.exe` from the latest release.
