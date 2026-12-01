@@ -23,7 +23,7 @@ Other behaviour:
 
 - Several devices can be on at once; each has its own SSH session and auto-off countdown, and a Windows notification appears when auto-off turns one off.
 - **Check All** (bottom of the list) checks every saved device at once - HTTP left on by someone else, ping, hops, certificates.
-- *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** / **Edit Group...**.
+- *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** (always under the Groups list) and change them with **Edit Group...**.
 - Closing the window while devices are on offers to turn them all off first.
 
 ## Getting the .exe

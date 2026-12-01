@@ -158,10 +158,10 @@ class ErrText(str):
 class GroupEditor:
     """Small window to create, change or delete a named group of devices."""
 
-    def __init__(self, app):
+    def __init__(self, app, new=False):
         self.app, T = app, THEME
         self.win = ctk.CTkToplevel(app.root)
-        self.win.title(f"{APP_NAME} - Groups")
+        self.win.title(f"{APP_NAME} - {'New group' if new else 'Edit group'}")
         self.win.configure(fg_color=T["bg"])
         self.win.transient(app.root)
         self.win.after(100, self.win.grab_set)  # modal
@@ -170,8 +170,8 @@ class GroupEditor:
         frm.pack(fill="both", expand=True, padx=18, pady=16)
         ctk.CTkLabel(frm, text="Group name", text_color=T["muted"],
                      font=(FONT, 12)).pack(anchor="w")
-        self.name = tk.StringVar(value=app.group.get() if app.group.get() in app.cfg["groups"]
-                                 else "")
+        editing = (not new and app.sel[0] == "group" and app.group.get() in app.cfg["groups"])
+        self.name = tk.StringVar(value=app.group.get() if editing else "")
         self.name_box = ctk.CTkComboBox(
             frm, values=sorted(app.cfg["groups"]), variable=self.name, height=36,
             corner_radius=3, border_width=1, fg_color=T["input"], border_color=T["border"],
@@ -987,10 +987,6 @@ class App:
             self.side_items[ip] = self.side_item(ip, ip == sel_ip)
         groups = sorted(self.cfg["groups"]) + [n for n in self.AUTO_GROUPS if self.group_members(n)]
         heading("GROUPS")
-        if not groups:
-            ctk.CTkButton(self.side_list, text="＋  New group…", anchor="w", height=28,
-                          fg_color="transparent", hover_color=T["card"], text_color=T["muted"],
-                          font=(FONT, 12), command=self.open_group_editor).pack(fill="x", padx=2)
         for name in groups:
             members = self.group_members(name)
             on = sum(1 for ip in members if self.active.get(ip, {}).get("state") == "on")
@@ -1009,6 +1005,10 @@ class App:
             parts[2].pack(side="right", padx=10)
             for w in [row] + parts:
                 w.bind("<Button-1>", lambda e, n=name: self.select_group(n))
+        ctk.CTkButton(self.side_list, text="\uff0b  New group\u2026", anchor="w", height=30,
+                      fg_color="transparent", hover_color=T["card"], text_color=T["accent"],
+                      font=(FONT, 12), command=lambda: self.open_group_editor(new=True)
+                      ).pack(fill="x", padx=2, pady=(2, 0))
         if self.sel[0] == "group":
             self.render_group()
 
@@ -1577,8 +1577,8 @@ class App:
 
             self.in_thread(check, checked)
 
-    def open_group_editor(self):
-        GroupEditor(self)
+    def open_group_editor(self, new=False):
+        GroupEditor(self, new)
 
     # ---- checks --------------------------------------------------------
     def probe(self, ip):
