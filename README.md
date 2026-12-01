@@ -6,11 +6,12 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 
 ## How it works
 
-1. Pick a recent IP from the dropdown (the last 5 are remembered) or type a new one. The username last used with that IP is filled in. Enter the password.
+1. Pick a recent device from the dropdown (the last 10 are remembered, shown as `IP — DNS name`) or type an IP or DNS name. The DNS name of the IP shows under the box, and the username last used with that device is filled in. Enter the password.
 2. Click **Enable HTTP & Open Web UI**. The app:
    - checks the Makito is reachable (with a clear message if it isn't)
    - logs in over SSH and runs `service http start`
-   - waits for the web server to answer, then opens `http://<ip>/` in your browser
+   - looks up the device's DNS name
+   - waits for the web server to answer, then opens `http://<dns-name>/` in your browser, or `http://<ip>/` if there is no DNS name (the name is only used if this PC can resolve it back to the same IP)
 3. When you're done, click **Disconnect & Disable HTTP**. The app logs in again, runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
 
 Other controls:
@@ -35,14 +36,14 @@ Everything the device prints shows up in the activity log.
 
 ## Settings
 
-The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 5 IPs, the username for each, and your options, **never the password**). You can edit that file to change:
+The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 10 devices, the DNS name and username for each, and your options, **never the password**). You can edit that file to change:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `http_on_commands` | `["service http start"]` | CLI commands run to turn HTTP on |
 | `http_off_commands` | `["service http stop"]` | CLI commands run to turn HTTP off |
 | `ssh_port` | `22` | SSH port |
-| `web_url` | `http://{ip}/` | Page opened in the browser |
+| `web_url` | `http://{ip}/` | Page opened in the browser (`{ip}` is replaced by the DNS name when there is one) |
 | `https_on_commands` / `https_off_commands` | `service https start` / `stop` | Used when *Use HTTPS* is ticked |
 | `https_url` | `https://{ip}/` | Page opened when *Use HTTPS* is ticked |
 

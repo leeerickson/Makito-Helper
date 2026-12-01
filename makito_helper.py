@@ -11,15 +11,17 @@ from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
 
-from makito_ssh import (MakitoError, port_open, run_commands, unreachable_message,
-                        wait_for_port, wait_for_port_closed)
+from makito_ssh import (MakitoError, is_ip, port_open, resolve_ip, reverse_dns,
+                        run_commands, unreachable_message, wait_for_port,
+                        wait_for_port_closed)
 
 APP_NAME = "Makito Helper"
-MAX_RECENT = 5
+MAX_RECENT = 10
 
 DEFAULT_CONFIG = {
     "recent_ips": [],  # most recent first, max MAX_RECENT
     "users": {},       # IP -> username last used with it
+    "names": {},       # IP -> DNS name (shown in the list, opened in the browser)
     "username": "admin",
     "use_https": False,
     "auto_off": "30 min",
@@ -63,6 +65,7 @@ def load_config():
     cfg.pop("last_ip", None)
     cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
     cfg["users"] = dict(cfg.get("users") or {})
+    cfg["names"] = dict(cfg.get("names") or {})
     if cfg.get("auto_off") not in AUTO_OFF_CHOICES:
         cfg["auto_off"] = "30 min"
     return cfg
@@ -111,8 +114,8 @@ class App:
         T = THEME
 
         root.title(APP_NAME)
-        root.geometry("580x720")
-        root.minsize(540, 660)
+        root.geometry("600x740")
+        root.minsize(560, 680)
         root.configure(fg_color=T["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -159,15 +162,17 @@ class App:
             e.grid(row=row, column=col, sticky="ew", padx=16)
             return e
 
-        # IP: type a new one or pick one of the last five. "x" removes it from the list.
+        # IP: type a new one (or a DNS name) or pick a recent device. "x" removes it.
         recent = self.cfg["recent_ips"]
         self.ip = tk.StringVar(value=recent[0] if recent else "")
-        label(f"Makito IP address  (last {MAX_RECENT} remembered)", 0, 0, 2, top=14)
+        label(f"Makito IP address or DNS name  (last {MAX_RECENT} devices remembered)",
+              0, 0, 2, top=14)
         ipf = ctk.CTkFrame(card, fg_color="transparent")
         ipf.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16)
         ipf.columnconfigure(0, weight=1)
         self.ip_box = ctk.CTkComboBox(
-            ipf, values=recent, variable=self.ip, height=38, corner_radius=3,
+            ipf, values=self.recent_display(), variable=self.ip, height=38, corner_radius=3,
+            command=self.on_pick_recent,
             border_width=1, fg_color=T["input"], border_color=T["border"],
             button_color=T["border"], button_hover_color=T["accent"],
             dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
@@ -180,20 +185,25 @@ class App:
             hover_color=T["border"], text_color=T["muted"], font=(FONT, 14),
             command=self.on_remove_ip)
         self.remove_btn.grid(row=0, column=1, padx=(8, 0))
+        # Shows the DNS name of the IP (or the IP of a typed name).
+        self.dns_hint = ctk.CTkLabel(card, text="", text_color=T["accent"],
+                                     font=(FONT, 12), anchor="w", height=18)
+        self.dns_hint.grid(row=2, column=0, columnspan=2, sticky="w", padx=16, pady=(4, 0))
+        self.lookup_job = None
 
         users = self.cfg["users"]
         self.user = tk.StringVar(value=users.get(self.ip.get(), self.cfg.get("username", "admin")))
         self.pw = tk.StringVar()
-        label("Username", 2, 0)
-        label("Password", 2, 1)
-        entry(3, 0, textvariable=self.user)
-        self.pw_entry = entry(3, 1, textvariable=self.pw, show="•")
+        label("Username", 3, 0, top=2)
+        label("Password", 3, 1, top=2)
+        entry(4, 0, textvariable=self.user)
+        self.pw_entry = entry(4, 1, textvariable=self.pw, show="\u2022")
         # When the IP matches a remembered one, fill in its username.
         self.ip.trace_add("write", lambda *a: self.on_ip_changed())
 
         # Options row
         opts = ctk.CTkFrame(card, fg_color="transparent")
-        opts.grid(row=4, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 16))
+        opts.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 16))
         cb = dict(font=(FONT, 12), text_color=T["muted"], checkbox_width=18,
                   checkbox_height=18, corner_radius=3, border_width=1,
                   border_color=T["border"], fg_color=T["accent"],
@@ -266,6 +276,7 @@ class App:
         root.bind("<Return>", lambda e: self.on_open())
         (self.pw_entry if self.ip.get() else self.ip_box).focus_set()
         self.refresh_buttons()
+        self.on_ip_changed()
         self.tick()
 
     # ---- helpers -------------------------------------------------------
@@ -296,10 +307,51 @@ class App:
         self.refresh_buttons()
         self.root.configure(cursor="watch" if busy else "")
 
+    def host(self):
+        """What the tech typed or picked: an IP or a DNS name (first word only)."""
+        parts = self.ip.get().split()
+        return parts[0] if parts else ""
+
+    def recent_display(self):
+        """Dropdown entries: "IP    dns-name" so techs recognise the device."""
+        names = self.cfg["names"]
+        return [f"{ip}   \u2014   {names[ip]}" if names.get(ip) else ip
+                for ip in self.cfg["recent_ips"]]
+
+    def on_pick_recent(self, choice):
+        self.ip.set(choice.split()[0] if choice.split() else "")
+
     def on_ip_changed(self):
-        ip = self.ip.get().strip()
-        if ip in self.cfg["users"]:
-            self.user.set(self.cfg["users"][ip])
+        host = self.host()
+        if host in self.cfg["users"]:
+            self.user.set(self.cfg["users"][host])
+        # Look the DNS name up shortly after typing stops.
+        if self.lookup_job:
+            self.root.after_cancel(self.lookup_job)
+        self.lookup_job = None
+        if not host:
+            self.dns_hint.configure(text="")
+            return
+        known = self.cfg["names"].get(host)
+        self.dns_hint.configure(text=f"DNS name: {known}" if known else "Looking up DNS name ...")
+        self.lookup_job = self.root.after(600, lambda: self.lookup_hint(host))
+
+    def lookup_hint(self, host):
+        def work():
+            if is_ip(host):
+                name = reverse_dns(host)
+                return f"DNS name: {name}" if name else "No DNS name found - will open by IP"
+            try:
+                return f"IP address: {resolve_ip(host)}"
+            except MakitoError:
+                return f'"{host}" was not found in DNS'
+
+        def show(text):
+            if self.host() == host:  # ignore results for text that has since changed
+                self.dns_hint.configure(text=text)
+
+        threading.Thread(target=lambda: (lambda t: self.root.after(0, lambda: show(t)))(work()),
+                         daemon=True).start()
 
     def on_options_changed(self):
         self.cfg["use_https"] = self.https.get()
@@ -308,27 +360,38 @@ class App:
         if self.session:  # restart the countdown with the new setting
             self.start_timer()
 
-    def remember(self, ip, user):
+    def remember(self, ip, user, dns=None):
         recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
         self.cfg["recent_ips"] = recent[:MAX_RECENT]
         self.cfg["users"][ip] = user
-        # forget usernames for IPs that dropped off the list
-        self.cfg["users"] = {k: v for k, v in self.cfg["users"].items()
-                             if k in self.cfg["recent_ips"]}
+        if dns:
+            self.cfg["names"][ip] = dns
+        else:
+            self.cfg["names"].pop(ip, None)
+        keep = self.cfg["recent_ips"]  # forget details of devices that dropped off
+        self.cfg["users"] = {k: v for k, v in self.cfg["users"].items() if k in keep}
+        self.cfg["names"] = {k: v for k, v in self.cfg["names"].items() if k in keep}
         self.cfg["username"] = user
-        self.ip_box.configure(values=self.cfg["recent_ips"])
+        self.ip_box.configure(values=self.recent_display())
         save_config(self.cfg)
 
     def on_remove_ip(self):
-        ip = self.ip.get().strip()
-        if ip not in self.cfg["recent_ips"]:
+        host = self.host()
+        ip = host if host in self.cfg["recent_ips"] else next(
+            (k for k, v in self.cfg["names"].items() if v == host), None)
+        if not ip:
             return
         self.cfg["recent_ips"].remove(ip)
         self.cfg["users"].pop(ip, None)
+        self.cfg["names"].pop(ip, None)
         save_config(self.cfg)
-        self.ip_box.configure(values=self.cfg["recent_ips"])
+        self.ip_box.configure(values=self.recent_display())
         self.ip.set(self.cfg["recent_ips"][0] if self.cfg["recent_ips"] else "")
         self.log(f"Removed {ip} from the recent list.")
+
+    @staticmethod
+    def label_for(ip, dns):
+        return f"{dns} ({ip})" if dns else ip
 
     def mode(self, https):
         """Commands, URL and port for HTTP or HTTPS."""
@@ -338,7 +401,7 @@ class App:
         return c["http_on_commands"], c["http_off_commands"], c["web_url"], 80, "HTTP"
 
     def inputs(self):
-        ip = self.ip.get().strip()
+        ip = self.host()
         if not ip:
             messagebox.showwarning(APP_NAME, "Please enter the Makito IP address.")
             return None
@@ -371,7 +434,7 @@ class App:
     def show_on_status(self):
         s = self.session
         name = self.mode(s["https"])[4]
-        msg = f"{name} is ON at {s['ip']}."
+        msg = f"{name} is ON at {self.label_for(s['ip'], s['dns'])}."
         if self.deadline:
             left = max(0, int(self.deadline - time.time()))
             msg += f"  Auto-off in {left // 60}:{left % 60:02d}"
@@ -395,40 +458,54 @@ class App:
         vals = self.inputs()
         if not vals:
             return
-        ip, user, pw = vals
-        if self.session and self.session["ip"] != ip:
+        host, user, pw = vals
+        if self.session and host not in (self.session["ip"], self.session["dns"]):
             messagebox.showinfo(
-                APP_NAME, f"The web interface is still ON at {self.session['ip']}.\n\n"
+                APP_NAME, "The web interface is still ON at "
+                          f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
                           "Click Disconnect & Disable HTTP for that unit first.")
             self.ip.set(self.session["ip"])
             return
         https = self.https.get()
         on_cmds, _, url_tpl, port, name = self.mode(https)
-        url = url_tpl.format(ip=ip)
-        self.remember(ip, user)
 
         def work():
-            self.set_status(f"Turning {name} on at {ip} ...")
+            ip = resolve_ip(host)
+            dns = host if host != ip else reverse_dns(ip)
+            self.log(f"DNS name for {ip}: {dns}" if dns else f"No DNS name for {ip}.")
+            self.set_status(f"Turning {name} on at {self.label_for(ip, dns)} ...")
             run_commands(ip, user, pw, on_cmds,
                          port=int(self.cfg["ssh_port"]), log=self.log)
             self.set_status("Waiting for the web server to come up ...")
-            return wait_for_port(ip, port, timeout=20)
+            up = wait_for_port(ip, port, timeout=20)
+            return ip, dns, up
 
-        def done(up, err):
+        def done(res, err):
             if err:
                 self.set_status("Failed. See the log for details.", "error")
                 self.log("ERROR: " + err)
                 messagebox.showerror(APP_NAME, err)
                 return
+            ip, dns, up = res
             if not up:
                 self.log(f"Port {port} did not answer yet; opening the browser anyway.")
-            self.session = {"ip": ip, "user": user, "pw": pw, "https": https}
-            self.log(f"Opening {url}")
-            webbrowser.open(url)
+            self.remember(ip, user, dns)
+            self.ip.set(ip)
+            self.session = {"ip": ip, "dns": dns, "user": user, "pw": pw, "https": https}
+            self.open_browser()
             self.start_timer()
             self.refresh_buttons()
 
         self.run_in_background(work, done)
+
+    def open_browser(self):
+        """Open the web UI by DNS name if there is one, otherwise by IP."""
+        s = self.session
+        tpl = self.mode(s["https"])[2]
+        target = s["dns"] or s["ip"]
+        url = tpl.format(ip=target, host=target)
+        self.log(f"Opening {url}" + ("" if s["dns"] else "  (no DNS name, using IP)"))
+        webbrowser.open(url)
 
     def disable(self, use_session=False, quit_after=False):
         if use_session and self.session:
@@ -438,7 +515,7 @@ class App:
             vals = self.inputs()
             if not vals:
                 return
-            ip, user, pw = vals
+            ip, user, pw = vals  # may be a DNS name; resolved below
             # If we turned it on this session, turn off the same device/mode.
             https = self.session["https"] if self.session else self.https.get()
             if self.session:
@@ -446,6 +523,8 @@ class App:
         _, off_cmds, _, port, name = self.mode(https)
 
         def work():
+            nonlocal ip
+            ip = resolve_ip(ip)
             self.set_status(f"Turning {name} off at {ip} ...")
             run_commands(ip, user, pw, off_cmds,
                          port=int(self.cfg["ssh_port"]), log=self.log)
@@ -471,9 +550,10 @@ class App:
                 return
             self.session = None
             self.deadline = None
-            self.remember(ip, user)
-            self.log(f"{name} is OFF at {ip} (port {port} closed). Disconnected.")
-            self.set_status(f"{name} is OFF at {ip}. Disconnected.", "idle")
+            self.remember(ip, user, self.cfg["names"].get(ip))
+            where = self.label_for(ip, self.cfg["names"].get(ip))
+            self.log(f"{name} is OFF at {where} (port {port} closed). Disconnected.")
+            self.set_status(f"{name} is OFF at {where}. Disconnected.", "idle")
             self.refresh_buttons()
             if quit_after:
                 self.root.destroy()
@@ -489,14 +569,19 @@ class App:
         """Checks from this PC which web ports answer. Changes nothing."""
         if self.busy:
             return
-        ip = self.ip.get().strip()
-        if not ip:
+        host = self.host()
+        if not host:
             messagebox.showwarning(APP_NAME, "Please enter the Makito IP address.")
             return
         ssh_port = int(self.cfg["ssh_port"])
+        ip = host
 
         def work():
+            nonlocal ip
+            ip = resolve_ip(host)
             self.set_status(f"Checking {ip} ...")
+            dns = host if host != ip else reverse_dns(ip)
+            self.log(f"Status {ip}: DNS name {dns}" if dns else f"Status {ip}: no DNS name")
             return {p: port_open(ip, p) for p in (ssh_port, 80, 443)}
 
         def done(res, err):
@@ -524,9 +609,7 @@ class App:
 
     def on_reopen(self):
         if self.session:
-            url = self.mode(self.session["https"])[2].format(ip=self.session["ip"])
-            self.log(f"Opening {url}")
-            webbrowser.open(url)
+            self.open_browser()
 
     def on_close(self):
         """Window X button: offer to turn the web interface off if we turned it on."""
@@ -537,7 +620,8 @@ class App:
             return
         name = self.mode(self.session["https"])[4]
         ans = messagebox.askyesnocancel(
-            APP_NAME, f"{name} is still ON at {self.session['ip']}.\n\n"
+            APP_NAME, f"{name} is still ON at "
+                      f"{self.label_for(self.session['ip'], self.session['dns'])}.\n\n"
                       "Turn it off before closing?")
         if ans is None:
             return

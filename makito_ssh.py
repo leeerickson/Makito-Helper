@@ -2,10 +2,12 @@
 
 Kept separate from the GUI so it can be tested without a display.
 """
+import ipaddress
 import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import paramiko
@@ -84,6 +86,47 @@ def _read_until_idle(chan, idle=1.0, timeout=15.0):
                 break
             time.sleep(0.05)
     return buf.decode("utf-8", errors="replace").replace("\r", "")
+
+
+def is_ip(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_ip(host):
+    """IP address for an IP or DNS name. Raises MakitoError if the name is unknown."""
+    if is_ip(host):
+        return host
+    try:
+        return socket.gethostbyname(host)
+    except OSError as exc:
+        raise MakitoError(f'Could not find a device named "{host}" in DNS.') from exc
+
+
+def reverse_dns(ip, timeout=3.0):
+    """DNS name for an IP, or None.
+
+    Only returns a name that this PC can also resolve back to the same IP,
+    so the browser can actually open it.
+    """
+    result = {}
+
+    def lookup():
+        try:
+            name = socket.gethostbyaddr(ip)[0].rstrip(".")
+            ips = {ai[4][0] for ai in socket.getaddrinfo(name, None)}
+            if name and name != ip and ip in ips:
+                result["name"] = name
+        except OSError:
+            pass
+
+    t = threading.Thread(target=lookup, daemon=True)  # lookups can hang; cap the wait
+    t.start()
+    t.join(timeout)
+    return result.get("name")
 
 
 def ping(host, timeout_ms=1000):
