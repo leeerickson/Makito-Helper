@@ -6,15 +6,26 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 
 ## How it works
 
-1. Type the Makito's **IP address**, **username** (default `admin`) and **password**.
-2. Pick a recent IP from the dropdown (the last 5 are remembered) or type a new one, then click **Enable HTTP & Open Web UI**. The app:
-   - logs in to the Makito over SSH (port 22)
-   - runs `service http start`
-   - waits for port 80 to answer, then opens `http://<ip>/` in your browser
-3. When you're done, click **Disconnect & Disable HTTP**. The app logs in over SSH again and runs `service http stop`. The app stays open so you can do the next unit.
-   If you close the window with the X instead, it asks whether to turn HTTP off first.
+1. Pick a recent IP from the dropdown (the last 5 are remembered) or type a new one. The username last used with that IP is filled in. Enter the password.
+2. Click **Enable HTTP & Open Web UI**. The app:
+   - checks the Makito is reachable (with a clear message if it isn't)
+   - logs in over SSH and runs `service http start`
+   - waits for the web server to answer, then opens `http://<ip>/` in your browser
+3. When you're done, click **Disconnect & Disable HTTP**. The app logs in again, runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
 
-Everything the device prints shows up in the log box in the window.
+Other controls:
+
+| Control | What it does |
+|---|---|
+| **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line. Set to *Off* to disable. |
+| **Use HTTPS** | Uses `service https start/stop` and opens `https://<ip>/` instead. |
+| **Check Status** | Checks from your PC whether HTTP (80), HTTPS (443) and SSH answer. Changes nothing on the device. |
+| **Reopen Web Page** | Opens the web page again without logging in to the Makito. |
+| **✕** next to the IP | Removes that IP from the recent list. |
+
+If you close the window while the web interface is on, the app asks whether to turn it off first.
+
+Everything the device prints shows up in the activity log.
 
 ## Getting the .exe
 
@@ -24,7 +35,7 @@ Everything the device prints shows up in the log box in the window.
 
 ## Settings
 
-The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 5 IPs and the username, **never the password**). You can edit that file to change:
+The app saves `makito_helper.json` next to the exe the first time you connect (it stores the last 5 IPs, the username for each, and your options, **never the password**). You can edit that file to change:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -32,6 +43,8 @@ The app saves `makito_helper.json` next to the exe the first time you connect (i
 | `http_off_commands` | `["service http stop"]` | CLI commands run to turn HTTP off |
 | `ssh_port` | `22` | SSH port |
 | `web_url` | `http://{ip}/` | Page opened in the browser |
+| `https_on_commands` / `https_off_commands` | `service https start` / `stop` | Used when *Use HTTPS* is ticked |
+| `https_url` | `https://{ip}/` | Page opened when *Use HTTPS* is ticked |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 

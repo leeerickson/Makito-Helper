@@ -4,6 +4,8 @@ Kept separate from the GUI so it can be tested without a display.
 """
 import re
 import socket
+import subprocess
+import sys
 import time
 
 import paramiko
@@ -14,8 +16,42 @@ ERROR_PATTERNS = re.compile(
 )
 
 
+# A question the CLI may ask before acting, e.g. "Are you sure? [y/N]".
+CONFIRM_PATTERN = re.compile(r"(\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|continue\?|are you sure)\s*:?\s*$",
+                             re.IGNORECASE)
+
+
 class MakitoError(Exception):
     pass
+
+
+def _read_until_prompt(chan, prompt, timeout=60.0, idle_fallback=4.0):
+    """Read until the CLI prompt comes back (command finished) or a y/n question.
+
+    Returns (text, asked_confirm). If the prompt is unknown, falls back to
+    waiting for `idle_fallback` seconds of silence.
+    """
+    buf = ""
+    start = last = time.time()
+    while time.time() - start < timeout:
+        if chan.recv_ready():
+            data = chan.recv(65535)
+            if not data:
+                break
+            buf += data.decode("utf-8", errors="replace").replace("\r", "")
+            last = time.time()
+            tail = buf.rstrip()
+            if prompt and tail.endswith(prompt):
+                return buf, False
+            if CONFIRM_PATTERN.search(tail):
+                return buf, True
+        elif chan.closed:
+            break
+        else:
+            if not prompt and buf and time.time() - last >= idle_fallback:
+                break
+            time.sleep(0.05)
+    return buf, False
 
 
 def _read_until_idle(chan, idle=1.0, timeout=15.0):
@@ -38,7 +74,31 @@ def _read_until_idle(chan, idle=1.0, timeout=15.0):
             if now - start >= timeout:
                 break
             time.sleep(0.05)
-    return buf.decode("utf-8", errors="replace")
+    return buf.decode("utf-8", errors="replace").replace("\r", "")
+
+
+def ping(host, timeout_ms=1000):
+    """One ICMP ping using the system ping command. Returns True if it answered."""
+    if sys.platform.startswith("win"):
+        cmd = ["ping", "-n", "1", "-w", str(timeout_ms), host]
+        flags = 0x08000000  # CREATE_NO_WINDOW - no console flash
+    else:
+        cmd = ["ping", "-c", "1", "-W", str(max(1, timeout_ms // 1000)), host]
+        flags = 0
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=timeout_ms / 1000 + 3, creationflags=flags)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def unreachable_message(host, port):
+    if ping(host):
+        return (f"{host} answers ping, but SSH (port {port}) is not reachable.\n"
+                "Check that SSH is enabled on the Makito.")
+    return (f"{host} is not reachable.\n"
+            "Check the IP address and the network connection.")
 
 
 def run_commands(host, username, password, commands, port=22, log=print,
@@ -50,11 +110,9 @@ def run_commands(host, username, password, commands, port=22, log=print,
     """
     log(f"Connecting to {host}:{port} ...")
     try:
-        sock = socket.create_connection((host, port), timeout=timeout)
-    except (socket.timeout, TimeoutError) as exc:
-        raise MakitoError(f"Timed out connecting to {host}:{port}.") from exc
+        sock = socket.create_connection((host, port), timeout=5)
     except OSError as exc:
-        raise MakitoError(f"Could not connect to {host}:{port}: {exc}") from exc
+        raise MakitoError(unreachable_message(host, port)) from exc
 
     transport = paramiko.Transport(sock)
     try:
@@ -87,13 +145,25 @@ def run_commands(host, username, password, commands, port=22, log=print,
         banner = _read_until_idle(chan, idle=1.0, timeout=timeout)
         if banner.strip():
             log(banner.strip())
+        # The last line the device printed is its prompt, e.g. "admin@makito:~#".
+        lines = [l.strip() for l in banner.splitlines() if l.strip()]
+        prompt = lines[-1] if lines else ""
         for cmd in commands:
             log(f"> {cmd}")
             chan.send(cmd + "\n")
-            out = _read_until_idle(chan, idle=1.5, timeout=30.0)
-            # Drop the echoed command line from the output.
-            lines = [l for l in out.splitlines() if l.strip() != cmd.strip()]
-            out = "\n".join(lines).strip()
+            out, asked = _read_until_prompt(chan, prompt)
+            answers = 0
+            while asked and answers < 3:
+                log(out.strip())
+                log("> y   (answering the confirmation question)")
+                chan.send("y\n")
+                answers += 1
+                more, asked = _read_until_prompt(chan, prompt)
+                out += more
+            # Drop the echoed command and the prompt line from the output.
+            shown = [l for l in out.splitlines()
+                     if l.strip() and l.strip() not in (cmd.strip(), prompt)]
+            out = "\n".join(shown).strip()
             if out:
                 log(out)
             output_all.append(out)
@@ -103,12 +173,35 @@ def run_commands(host, username, password, commands, port=22, log=print,
                 )
         try:
             chan.send("exit\n")
+            time.sleep(0.5)  # let the device process the logout cleanly
         except Exception:
             pass
     finally:
         transport.close()
         log("Disconnected.")
     return "\n".join(output_all)
+
+
+def port_open(host, port, timeout=2.0):
+    """True if a TCP port accepts a connection."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_port_closed(host, port=80, timeout=20.0):
+    """Wait until a TCP port stops accepting connections. Returns True if it did."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                pass
+            time.sleep(1)
+        except OSError:
+            return True
+    return False
 
 
 def wait_for_port(host, port=80, timeout=20.0):
