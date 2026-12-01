@@ -6,35 +6,25 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 
 ## How it works
 
-1. Pick a recent device from the dropdown (the last 10 are remembered, shown as `IP — nickname — DNS name`) or type an IP or DNS name. The DNS name shows under the box; the nickname, username and saved password are filled in. Optionally type a **nickname** (e.g. "Studio B encoder").
-2. Click **Enable HTTP & Open Web UI**. The app:
-   - checks the Makito is reachable (with a clear message if it isn't)
-   - logs in over SSH, runs `haiversion` and shows the model, part number, serial number and firmware in the log so you can confirm it's the right box
-   - runs `service http start`
-   - looks up the device's DNS name and remembers it (shown in the recent list)
-   - waits up to 60 s for the web server to answer, then opens `http://<ip>/` in your browser
-   - **stays logged in** while HTTP is on (the Makito web server can stop when the SSH session that started it closes, just like closing a PuTTY window)
-   Repeat for more devices - each one you enable gets its own row in **Active Devices** (with its own SSH session and auto-off countdown), and they don't wait for each other.
-3. When you're done, click **Disable** on a device's row (or **Disconnect & Disable HTTP** for the device in the form, or **Disable All**). The app uses the open SSH session (or logs in again if it dropped), runs `service http stop` (answering "yes" if the device asks to confirm), and checks that port 80 really closed. The app stays open.
+The window has two panes:
 
-Other controls:
+- **Left - your devices and groups.** Every saved device is listed with a status dot (green = HTTP on, amber = switching, red = problem, grey = idle), its nickname, an ENC/DEC badge, DNS name and IP, and its auto-off countdown or a certificate warning. Filter with **All / Encoders / Decoders**, or type in the search box. Typing a new IP or DNS name and pressing Enter starts **Add device**. Groups are listed below with how many members are on.
+- **Right - the selected device (or group).**
+  - The main button changes with the state: **Enable HTTP & Open** when it is off, **Open Web Page** when it is on. Next to it: **Disable HTTP** and **Check Status**.
+  - **Overview** tab: model, part number, serial and firmware (read with `haiversion` on connect) beside ports, ping, hop count and HTTPS certificate expiry (from **Check Status**).
+  - **Login** tab: IP / DNS name, nickname, username, password, *Remember password*, and **Remove from list**.
+  - **Log** tab: that device's activity (tick *Show all devices* for everything), plus **Open log folder**.
+  - Selecting a **group** shows its members with **Enable Group**, **Disable Group** and **Edit Group...**.
+- **Bottom bar:** latest status message, how many devices are active, the **Auto-off** time and **Disable All**.
 
-| Control | What it does |
-|---|---|
-| **Auto-off** | Turns the web interface off automatically after 15 min, 30 min (default), 1 or 2 hours. A countdown shows in the status line, and a Windows notification pops up when it fires. Set to *Off* to disable. |
-| **Remember password** | Saves each device's password in Windows Credential Manager (under "MakitoHelper"), never in the settings file. Untick to delete all saved passwords. |
-| **Check All Devices** | Checks every saved device at once - HTTP left on, ping, hops and certificate expiry - and warns about units left on by someone else and certificates that are expired or expiring. |
-| **Check Status** | Checks the device in the form from your PC: HTTP / HTTPS / SSH ports, **ping** time and packet loss, **hop count** (estimated from the reply TTL - Makito units start at 64), and the **HTTPS certificate** expiry (warns within 30 days, red if expired). Results also show in Device Info. Changes nothing on the device. |
-| **Groups** | Pick a group and click **Enable Group** / **Disable Group** to switch all its encoders and decoders at once (pages aren't opened automatically - use each row's **Open**). **Edit...** creates, changes or deletes groups. *All encoders (auto)* and *All decoders (auto)* are built from each device's card type. Saved passwords are used; you're asked for any that are missing. |
-| **Active Devices** | One row per device with HTTP on: status dot, auto-off countdown, **Open** (reopen its web page) and **Disable**. Click a device's name to load it into the form. |
-| **Disable All** | Turns HTTP off on every active device at once. |
-| **✕** next to the IP | Removes that IP from the recent list. |
+What happens when you enable a device: the app checks it's reachable, logs in over SSH (checking the saved host key), runs `haiversion`, runs `service http start`, waits up to 60 s for the web server, **stays logged in** while HTTP is on (the Makito web server can stop when its SSH session closes), and opens `http://<ip>/`. **Disable HTTP** sends `service http stop` over that session (answering the `(y,N)` question) and confirms port 80 closed.
 
-If you close the window while devices are active, the app asks whether to turn them all off first.
+Other behaviour:
 
-The **Device Info** section shows the model, part number, serial number and firmware read from the selected device (saved from the last connect). The **Activity Log** section shows everything the device prints; it starts collapsed and opens automatically on an error. Click either heading to expand or collapse it.
-
-Everything the devices print shows up in the activity log, each line tagged with the device's nickname, DNS name or IP. The log is also saved to `logs\MakitoHelper_YYYY-MM-DD.log` next to the exe, including which Windows user enabled or disabled HTTP on which device and when.
+- Several devices can be on at once; each has its own SSH session and auto-off countdown, and a Windows notification appears when auto-off turns one off.
+- **Check All** (bottom of the list) checks every saved device at once - HTTP left on by someone else, ping, hops, certificates.
+- *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** / **Edit Group...**.
+- Closing the window while devices are on offers to turn them all off first.
 
 ## Getting the .exe
 
