@@ -29,6 +29,8 @@ Other controls:
 
 If you close the window while the web interface is on, the app asks whether to turn it off first.
 
+The **Device Info** section shows the model, part number, serial number and firmware read from the selected device (saved from the last connect). The **Activity Log** section shows everything the device prints; it starts collapsed and opens automatically on an error. Click either heading to expand or collapse it.
+
 Everything the device prints shows up in the activity log. The log is also saved to `logs\MakitoHelper_YYYY-MM-DD.log` next to the exe, including which Windows user enabled or disabled HTTP on which device and when.
 
 ## Getting the .exe

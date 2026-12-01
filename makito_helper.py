@@ -27,6 +27,9 @@ DEFAULT_CONFIG = {
     "remember_password": True,  # passwords go to Windows Credential Manager
     # Read-only command run after login to show model / firmware / serial.
     "info_command": "haiversion",
+    "device_info": {},    # IP -> {"lines": [...], "time": "..."} from the last connect
+    "show_info": True,    # Device Info section expanded
+    "show_log": False,    # Activity Log section expanded
     "username": "admin",
     "auto_off": "30 min",
     "ssh_port": 22,
@@ -73,6 +76,7 @@ def load_config():
     cfg["users"] = dict(cfg.get("users") or {})
     cfg["names"] = dict(cfg.get("names") or {})
     cfg["nicknames"] = dict(cfg.get("nicknames") or {})
+    cfg["device_info"] = dict(cfg.get("device_info") or {})
     if cfg.get("auto_off") not in AUTO_OFF_CHOICES:
         cfg["auto_off"] = "30 min"
     return cfg
@@ -109,6 +113,42 @@ FONT = "Segoe UI"
 MONO = "Consolas"
 
 
+class Collapsible:
+    """A section with a clickable "▸ TITLE" header that shows/hides its content."""
+
+    def __init__(self, parent, title, is_open, on_toggle):
+        self.title, self.is_open, self.on_toggle = title, is_open, on_toggle
+        self.frame = ctk.CTkFrame(parent, fg_color="transparent")
+        self.frame.pack(fill="both", expand=is_open, pady=(6, 0))
+        self.header = ctk.CTkButton(
+            self.frame, text="", anchor="w", height=26, corner_radius=2,
+            fg_color="transparent", hover_color=THEME["card"],
+            text_color=THEME["muted"], font=(FONT, 11, "bold"), command=self.toggle)
+        self.header.pack(fill="x")
+        self.content = ctk.CTkFrame(self.frame, fg_color="transparent")
+        if is_open:
+            self.content.pack(fill="both", expand=True, pady=(2, 0))
+        self._draw()
+
+    def _draw(self):
+        arrow = "\u25BE" if self.is_open else "\u25B8"
+        self.header.configure(text=f"{arrow}  {self.title}")
+
+    def set_title(self, title):
+        self.title = title
+        self._draw()
+
+    def toggle(self):
+        self.is_open = not self.is_open
+        if self.is_open:
+            self.content.pack(fill="both", expand=True, pady=(2, 0))
+        else:
+            self.content.pack_forget()
+        self.frame.pack_configure(expand=self.is_open)
+        self._draw()
+        self.on_toggle(self.is_open)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -121,8 +161,8 @@ class App:
         T = THEME
 
         root.title(APP_NAME)
-        root.geometry("620x820")
-        root.minsize(580, 760)
+        root.geometry("620x700")
+        root.minsize(580, 560)
         root.configure(fg_color=T["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -287,13 +327,17 @@ class App:
                      font=(FONT, 13), anchor="w", justify="left").pack(
             side="left", padx=(6, 0), fill="x", expand=True)
 
-        # ---- Log ----
-        ctk.CTkLabel(body, text="ACTIVITY LOG", text_color=T["muted"],
-                     font=(FONT, 11, "bold")).pack(anchor="w", pady=(6, 4))
-        self.log_box = ctk.CTkTextbox(body, corner_radius=4, border_width=1,
-                                      border_color=T["border"], fg_color=T["header"],
-                                      text_color="#B8C4D6", font=(MONO, 12),
-                                      state="disabled", wrap="word")
+        # ---- Collapsible sections: Device Info and Activity Log ----
+        box = dict(corner_radius=4, border_width=1, border_color=T["border"],
+                   fg_color=T["header"], text_color="#B8C4D6", font=(MONO, 12),
+                   state="disabled", wrap="word")
+        self.info_sec = Collapsible(body, "DEVICE INFO", self.cfg["show_info"],
+                                    lambda open_: self.on_section_toggled("show_info", open_))
+        self.info_box = ctk.CTkTextbox(self.info_sec.content, height=130, **box)
+        self.info_box.pack(fill="both", expand=True)
+        self.log_sec = Collapsible(body, "ACTIVITY LOG", self.cfg["show_log"],
+                                   lambda open_: self.on_section_toggled("show_log", open_))
+        self.log_box = ctk.CTkTextbox(self.log_sec.content, height=220, **box)
         self.log_box.pack(fill="both", expand=True)
 
         self.logfile = win_extras.LogFile(app_dir())
@@ -302,6 +346,7 @@ class App:
         (self.pw_entry if self.ip.get() else self.ip_box).focus_set()
         self.refresh_buttons()
         self.on_ip_changed()
+        self.root.after(50, self.fit_height)
         self.tick()
 
     # ---- helpers -------------------------------------------------------
@@ -314,6 +359,47 @@ class App:
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
         self.root.after(0, append)
+
+    def on_section_toggled(self, key, is_open):
+        self.cfg[key] = is_open
+        save_config(self.cfg)
+        self.fit_height()
+
+    def fit_height(self):
+        """Grow/shrink the window to fit the open sections."""
+        self.root.update_idletasks()
+        h = self.root.winfo_reqheight()
+        try:
+            h = self.root._reverse_window_scaling(h)  # CustomTkinter DPI scaling
+        except Exception:
+            pass
+        w = self.root.winfo_width()
+        try:
+            w = self.root._reverse_window_scaling(w)
+        except Exception:
+            pass
+        self.root.geometry(f"{int(w)}x{int(h)}")
+
+    def show_log(self):
+        """Open the Activity Log (used when something goes wrong)."""
+        if not self.log_sec.is_open:
+            self.log_sec.toggle()
+
+    def show_device_info(self, ip):
+        info = self.cfg["device_info"].get(ip)
+        if info:
+            text = "\n".join(info["lines"]) + f"\n\n(read {info['time']})"
+            title = f"DEVICE INFO  \u2014  {self.label_for(ip)}"
+        elif ip:
+            text = "No device info yet - it is read when you click Enable HTTP."
+            title = "DEVICE INFO"
+        else:
+            text, title = "", "DEVICE INFO"
+        self.info_sec.set_title(title)
+        self.info_box.configure(state="normal")
+        self.info_box.delete("1.0", "end")
+        self.info_box.insert("end", text)
+        self.info_box.configure(state="disabled")
 
     def set_status(self, msg, kind="busy"):
         """kind: idle | busy | ok | error - sets the dot color."""
@@ -357,6 +443,7 @@ class App:
         if host in self.cfg["users"]:
             self.user.set(self.cfg["users"][host])
         self.nick.set(self.cfg["nicknames"].get(host, ""))
+        self.show_device_info(host)
         if self.remember_pw.get() and is_ip(host):
             saved = win_extras.get_password(host, self.user.get().strip() or "admin")
             if saved:
@@ -433,7 +520,7 @@ class App:
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
         keep = self.cfg["recent_ips"]
-        for key in ("users", "names", "nicknames"):
+        for key in ("users", "names", "nicknames", "device_info"):
             self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
         if pw and self.remember_pw.get():
@@ -450,7 +537,7 @@ class App:
             return
         win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
         self.cfg["recent_ips"].remove(ip)
-        for key in ("users", "names", "nicknames"):
+        for key in ("users", "names", "nicknames", "device_info"):
             self.cfg[key].pop(ip, None)
         save_config(self.cfg)
         self.ip_box.configure(values=self.recent_display())
@@ -553,6 +640,7 @@ class App:
             # Stay logged in while HTTP is on: the Makito web server can stop
             # when the SSH session that started it closes (PuTTY left open works).
             ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=self.log)
+            lines = []
             try:
                 info_cmd = (self.cfg.get("info_command") or "").strip()
                 if info_cmd:  # read-only: show model / firmware / serial
@@ -575,16 +663,21 @@ class App:
                          "Staying logged in until you disconnect.")
             else:
                 self.log(f"Port {port} did not answer within 60 s.")
-            return ip, dns, up, ssh
+            return ip, dns, up, ssh, lines
 
         def done(res, err):
             if err:
                 self.set_status("Failed. See the log for details.", "error")
                 self.log("ERROR: " + err)
+                self.show_log()
                 messagebox.showerror(APP_NAME, err)
                 return
-            ip, dns, up, ssh = res
+            ip, dns, up, ssh, lines = res
+            if lines:
+                self.cfg["device_info"][ip] = {"lines": lines,
+                                               "time": time.strftime("%Y-%m-%d %H:%M")}
             self.remember(ip, user, dns, pw, nick)
+            self.show_device_info(ip)
             self.log(f"{name} ENABLED on {self.label_for(ip, dns)} by {win_extras.who()}")
             self.ip.set(ip)
             # The device said it started, so track it (Disconnect / auto-off work).
@@ -652,6 +745,7 @@ class App:
             if err:
                 self.set_status(f"Could not turn {name} off. See the log.", "error")
                 self.log("ERROR: " + err)
+                self.show_log()
                 if quit_after:
                     if messagebox.askyesno(
                             APP_NAME, f"{err}\n\n{name} may still be ON. Close anyway?"):
@@ -709,6 +803,7 @@ class App:
             if err:
                 self.set_status("Status check failed.", "error")
                 self.log("ERROR: " + err)
+                self.show_log()
                 return
             onoff = lambda b: "ON" if b else "OFF"
             if not any(res.values()):
@@ -746,6 +841,7 @@ class App:
             if err:
                 self.set_status("Check failed.", "error")
                 self.log("ERROR: " + err)
+                self.show_log()
                 return
             self.log(f"Status of all {len(res)} saved devices:")
             left_on, unreachable = [], []
