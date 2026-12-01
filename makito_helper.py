@@ -6,6 +6,9 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
+from collections import deque
+from tkinter import ttk
 import webbrowser
 from tkinter import messagebox
 
@@ -37,6 +40,8 @@ DEFAULT_CONFIG = {
     "net_info": {},       # IP -> {"lines": [...], "time": "..."} from the last Check Status
     "groups": {},         # group name -> [IP, ...]
     "cert_warn_days": 30,  # warn when the HTTPS certificate expires within this many days
+    "max_parallel": 8,     # devices switched on at the same time (the rest wait in a queue)
+    "check_parallel": 32,  # devices checked at the same time by Check All
     "show_info": True,    # Device Info section expanded
     "show_log": False,    # Activity Log section expanded
     "username": "admin",
@@ -48,6 +53,12 @@ DEFAULT_CONFIG = {
     "http_off_commands": ["service http stop"],
     "web_url": "http://{ip}/",
 }
+
+def natural_key(text):
+    """Sort "unit 2" before "unit 10"."""
+    import re
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", text.lower())]
+
 
 AUTO_OFF_CHOICES = {"Off": 0, "15 min": 15, "30 min": 30, "1 hour": 60, "2 hours": 120}
 
@@ -161,12 +172,13 @@ class ErrText(str):
 
 
 class GroupEditor:
-    """Small window to create, change or delete a named group of devices."""
+    """Window to create, change or delete a named group (fast with hundreds of devices)."""
 
     def __init__(self, app, new=False):
         self.app, T = app, THEME
         self.win = ctk.CTkToplevel(app.root)
         self.win.title(f"{APP_NAME} - {'New group' if new else 'Edit group'}")
+        self.win.geometry("620x620")
         self.win.configure(fg_color=T["bg"])
         self.win.transient(app.root)
         self.win.after(100, self.win.grab_set)  # modal
@@ -185,48 +197,99 @@ class GroupEditor:
             dropdown_text_color=T["text"], text_color=T["text"], font=(FONT, 14),
             command=lambda _: self.load())
         self.name_box.pack(fill="x", pady=(2, 10))
-        ctk.CTkLabel(frm, text='Devices in this group  (type a new name to make a new group, '
-                               'e.g. "Studio B" or "Decoders")',
-                     text_color=T["muted"], font=(FONT, 12)).pack(anchor="w")
-        lst = ctk.CTkScrollableFrame(frm, fg_color=T["card"], corner_radius=6, height=260)
-        lst.pack(fill="both", expand=True, pady=(2, 10))
-        self.checks = {}
-        devices = app.known_devices()
-        if not devices:
-            ctk.CTkLabel(lst, text="No saved devices yet - enable a device first.",
-                         text_color=T["muted"], font=(FONT, 12)).pack(anchor="w", padx=10, pady=8)
-        for ip in devices:
-            var = tk.BooleanVar()
-            kind = app.device_type(ip)
-            text = app.label_for(ip) + (f"   [{kind}]" if kind else "")
-            ctk.CTkCheckBox(lst, text=text, variable=var, font=(FONT, 12),
-                            text_color=T["text"], checkbox_width=18, checkbox_height=18,
-                            corner_radius=3, border_width=1, border_color=T["border"],
-                            fg_color=T["accent"], hover_color=T["accent_hover"]
-                            ).pack(anchor="w", padx=10, pady=4)
-            self.checks[ip] = var
+
+        bar = ctk.CTkFrame(frm, fg_color="transparent")
+        bar.pack(fill="x", pady=(0, 6))
+        self.filter = ctk.CTkEntry(bar, height=30, corner_radius=3, border_width=1,
+                                   fg_color=T["input"], border_color=T["border"],
+                                   text_color=T["text"], font=(FONT, 12),
+                                   placeholder_text="Filter devices (name, IP, ENC/DEC)")
+        self.filter.pack(side="left", fill="x", expand=True)
+        self.filter.bind("<KeyRelease>", lambda e: self.fill())
+        ctk.CTkButton(bar, text="Tick all shown", width=110, height=30, font=(FONT, 12),
+                      command=lambda: self.tick_shown(True), **app.secondary
+                      ).pack(side="left", padx=(8, 0))
+        ctk.CTkButton(bar, text="Untick all shown", width=120, height=30, font=(FONT, 12),
+                      command=lambda: self.tick_shown(False), **app.secondary
+                      ).pack(side="left", padx=(8, 0))
+        self.count = ctk.CTkLabel(frm, text="", text_color=T["muted"], font=(FONT, 11),
+                                  anchor="w")
+        self.count.pack(anchor="w")
+        lf = ctk.CTkFrame(frm, fg_color="transparent")
+        lf.pack(fill="both", expand=True, pady=(2, 10))
+        self.tree, sb = app.make_tree(lf, ("ip", "type"), ("Device  (click to tick)", "IP", "Type"),
+                                      (300, 130, 70), select="none")
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Button-1>", self.on_click)
+        self.devices = app.known_devices()
+        self.ticked = set()
+
         btns = ctk.CTkFrame(frm, fg_color="transparent")
         btns.pack(fill="x")
-        ctk.CTkButton(btns, text="Save Group", height=36, corner_radius=2,
-                      font=(FONT, 13, "bold"), fg_color=T["accent"],
-                      hover_color=T["accent_hover"], command=self.save).pack(side="left")
+        ctk.CTkButton(btns, text="Save Group", height=36, font=(FONT, 13, "bold"),
+                      command=self.save, **app.primary).pack(side="left")
         ctk.CTkButton(btns, text="Delete Group", height=36, font=(FONT, 13),
                       command=self.delete, **app.secondary).pack(side="left", padx=8)
         ctk.CTkButton(btns, text="Close", height=36, font=(FONT, 13),
                       command=self.win.destroy, **app.secondary).pack(side="right")
         self.load()
 
+    def shown(self):
+        q = self.filter.get().strip().lower()
+        out = []
+        for ip in self.devices:
+            kind = {"Encoder": "enc encoder", "Decoder": "dec decoder"}.get(
+                self.app.device_type(ip), "")
+            hay = f"{ip} {self.app.device_name(ip)} {self.app.cfg['names'].get(ip, '')} {kind}"
+            if not q or q in hay.lower():
+                out.append(ip)
+        return sorted(out, key=lambda i: natural_key(self.app.device_name(i)))
+
+    def fill(self):
+        t = self.tree
+        t.delete(*t.get_children())
+        for ip in self.shown():
+            mark = "☑" if ip in self.ticked else "☐"
+            t.insert("", "end", iid=ip, text=f" {mark}  {self.app.device_name(ip)}",
+                     values=(ip, self.app.device_type(ip)))
+        self.count.configure(text=f"{len(self.ticked)} ticked of {len(self.devices)} devices")
+
+    def on_click(self, event):
+        ip = self.tree.identify_row(event.y)
+        if not ip:
+            return
+        self.ticked.symmetric_difference_update({ip})
+        mark = "☑" if ip in self.ticked else "☐"
+        self.tree.item(ip, text=f" {mark}  {self.app.device_name(ip)}")
+        self.count.configure(text=f"{len(self.ticked)} ticked of {len(self.devices)} devices")
+        return "break"
+
+    def tick_shown(self, on):
+        ips = set(self.shown())
+        self.ticked = (self.ticked | ips) if on else (self.ticked - ips)
+        self.fill()
+
     def load(self):
-        members = set(self.app.cfg["groups"].get(self.name.get().strip(), []))
-        for ip, var in self.checks.items():
-            var.set(ip in members)
+        self.ticked = set(self.app.cfg["groups"].get(self.name.get().strip(), []))
+        self.fill()
+
+    # kept for compatibility with older code/tests
+    @property
+    def checks(self):
+        class _Var:
+            def __init__(s2, ip): s2.ip = ip
+            def get(s2): return s2.ip in self.ticked
+            def set(s2, v):
+                (self.ticked.add if v else self.ticked.discard)(s2.ip)
+        return {ip: _Var(ip) for ip in self.devices}
 
     def save(self):
         name = self.name.get().strip()
         if not name or name in self.app.AUTO_GROUPS:
             messagebox.showwarning(APP_NAME, "Please type a group name.", parent=self.win)
             return
-        members = [ip for ip, var in self.checks.items() if var.get()]
+        members = [ip for ip in self.devices if ip in self.ticked]
         if not members:
             messagebox.showwarning(APP_NAME, "Tick at least one device.", parent=self.win)
             return
@@ -234,7 +297,7 @@ class GroupEditor:
         save_config(self.app.cfg)
         self.app.select_group(name)
         self.name_box.configure(values=sorted(self.app.cfg["groups"]))
-        self.app.log(f'Saved group "{name}": ' + ", ".join(self.app.label_for(i) for i in members))
+        self.app.log(f'Saved group "{name}" ({len(members)} devices)')
 
     def delete(self):
         name = self.name.get().strip()
@@ -266,14 +329,17 @@ class App:
         self.log_lock = threading.Lock()
         self.log_entries = []     # (ip or None, "HH:MM:SS  text")
         self.sel = ("new", None)  # ("device", host) | ("group", name) | ("new", None)
-        self.side_items = {}      # ip -> sidebar widgets (for live updates)
-        self.member_items = {}    # ip -> group-view row widgets
+        self.queue = deque()      # IPs waiting to be switched on (state "queued")
+        self.batch = None         # group operation in progress: summary at the end
+        self._refresh_job = None  # coalesces sidebar refreshes
+        self._save_job = None     # coalesces settings saves
+        self._selecting = False   # ignore tree events we caused ourselves
         self.lookup_job = None
         T = THEME
 
         root.title(APP_TITLE)
-        root.geometry("1040x680")
-        root.minsize(920, 600)
+        root.geometry("1100x760")
+        root.minsize(940, 620)
         root.configure(fg_color=T["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -295,6 +361,7 @@ class App:
                             hover_color=T["accent_hover"], text_color="#FFFFFF",
                             text_color_disabled="#D9D9D9")
 
+        self.setup_tree_style()
         self.build_header()
         self.build_statusbar()
         body = ctk.CTkFrame(root, fg_color="transparent")
@@ -361,9 +428,53 @@ class App:
         self.active_lbl = ctk.CTkLabel(bar, text="", text_color=T["muted"], font=(FONT, 12))
         self.active_lbl.pack(side="right")
 
+    def setup_tree_style(self):
+        """Dark ttk.Treeview: a native list that stays fast with thousands of rows."""
+        T = THEME
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        font = tkfont.Font(family=FONT, size=10)
+        self.row_h = font.metrics("linespace") + 12
+        style.configure("Makito.Treeview", background=T["bg"], fieldbackground=T["bg"],
+                        foreground=T["text"], rowheight=self.row_h, borderwidth=0,
+                        relief="flat", font=(FONT, 10))
+        style.map("Makito.Treeview", background=[("selected", T["card"])],
+                  foreground=[("selected", T["text"])])
+        style.configure("Makito.Treeview.Heading", background=T["bg"], foreground=T["muted"],
+                        relief="flat", borderwidth=0, font=(FONT, 9, "bold"))
+        style.map("Makito.Treeview.Heading", background=[("active", T["card"])])
+        style.layout("Makito.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        self.dot_imgs = {}
+        for key in ("ok", "busy", "error", "idle"):
+            self.dot_imgs[THEME[key]] = self.make_dot(THEME[key])
+        self.dot_imgs["queued"] = self.make_dot(THEME["busy"], hollow=True)
+
+    def make_dot(self, color, size=12, hollow=False):
+        img = tk.PhotoImage(width=size, height=size)
+        r = size / 2 - 1
+        for y in range(size):
+            for x in range(size):
+                d = ((x - size / 2 + .5) ** 2 + (y - size / 2 + .5) ** 2) ** .5
+                if d <= r and not (hollow and d < r - 2):
+                    img.put(color, (x, y))
+        return img
+
+    def make_tree(self, parent, columns, headings, widths, height=None, select="browse",
+                  show="tree headings"):
+        tree = ttk.Treeview(parent, columns=columns, show=show,
+                            style="Makito.Treeview", selectmode=select,
+                            height=height or 10)
+        for col, text, width in zip(("#0",) + tuple(columns), headings, widths):
+            tree.heading(col, text=text, anchor="w")
+            tree.column(col, width=width, minwidth=30, stretch=(col == "#0"), anchor="w")
+        bar = ctk.CTkScrollbar(parent, command=tree.yview, width=12, height=40,
+                               button_color=THEME["border"], button_hover_color=THEME["muted"])
+        tree.configure(yscrollcommand=bar.set)
+        return tree, bar
+
     def build_sidebar(self, body):
         T = THEME
-        side = ctk.CTkFrame(body, fg_color="transparent", width=310)
+        side = ctk.CTkFrame(body, fg_color="transparent", width=400)
         side.grid(row=0, column=0, sticky="nsew")
         side.grid_propagate(False)
         side.pack_propagate(False)
@@ -377,28 +488,61 @@ class App:
         self.filter = tk.StringVar(value="All")
         self.filter_btn = ctk.CTkSegmentedButton(
             side, values=["All", "Encoders", "Decoders"], variable=self.filter,
-            command=lambda _: self.refresh_sidebar(), height=28, font=(FONT, 12),
+            command=lambda _: self.refresh_sidebar(now=True), height=28, font=(FONT, 12),
             fg_color=T["bg"], selected_color=T["card"], selected_hover_color=T["card"],
             unselected_color=T["bg"], unselected_hover_color=T["card"],
             text_color=T["text"], corner_radius=3)
         self.filter_btn.pack(fill="x", padx=14)
+
         bottom = ctk.CTkFrame(side, fg_color="transparent")
-        bottom.pack(side="bottom", fill="x", padx=14, pady=14)
+        bottom.pack(side="bottom", fill="x", padx=14, pady=(8, 14))
         bottom.columnconfigure((0, 1), weight=1, uniform="sb")
-        ctk.CTkButton(bottom, text="Import CSV\u2026", height=28, font=(FONT, 12),
-                      command=self.on_import_csv, **self.secondary).grid(
-            row=1, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
-        ctk.CTkButton(bottom, text="Export CSV\u2026", height=28, font=(FONT, 12),
-                      command=self.on_export_csv, **self.secondary).grid(
-            row=1, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
-        ctk.CTkButton(bottom, text="＋  Add device", height=32, font=(FONT, 12),
+        ctk.CTkButton(bottom, text="＋  Add device", height=30, font=(FONT, 12),
                       command=self.add_new, **self.secondary).grid(row=0, column=0, sticky="ew",
                                                                      padx=(0, 4))
-        self.all_btn = ctk.CTkButton(bottom, text="Check All", height=32, font=(FONT, 12),
+        self.all_btn = ctk.CTkButton(bottom, text="Check All", height=30, font=(FONT, 12),
                                      command=self.on_check_all, **self.secondary)
         self.all_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self.side_list = ctk.CTkScrollableFrame(side, fg_color="transparent", corner_radius=0)
-        self.side_list.pack(fill="both", expand=True, padx=6, pady=(8, 0))
+        ctk.CTkButton(bottom, text="Import CSV…", height=28, font=(FONT, 12),
+                      command=self.on_import_csv, **self.secondary).grid(
+            row=1, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
+        ctk.CTkButton(bottom, text="Export CSV…", height=28, font=(FONT, 12),
+                      command=self.on_export_csv, **self.secondary).grid(
+            row=1, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
+
+        # Groups (fixed height, below the devices)
+        gbox = ctk.CTkFrame(side, fg_color="transparent")
+        gbox.pack(side="bottom", fill="x", padx=14)
+        ghead = ctk.CTkFrame(gbox, fg_color="transparent")
+        ghead.pack(fill="x", pady=(8, 2))
+        ctk.CTkLabel(ghead, text="GROUPS", font=(FONT, 10, "bold"), text_color=T["muted"],
+                     anchor="w").pack(side="left")
+        ctk.CTkButton(ghead, text="＋  New group…", width=110, height=22,
+                      fg_color="transparent", hover_color=T["card"], text_color=T["accent"],
+                      font=(FONT, 12), command=lambda: self.open_group_editor(new=True)
+                      ).pack(side="right")
+        gf = ctk.CTkFrame(gbox, fg_color="transparent")
+        gf.pack(fill="x")
+        self.group_tree, gbar = self.make_tree(gf, ("count",), ("", ""), (230, 110), height=4,
+                                               show="tree")
+        self.group_tree.pack(side="left", fill="both", expand=True)
+        gbar.pack(side="right", fill="y")
+        self.group_tree.bind("<<TreeviewSelect>>", self.on_group_pick)
+
+        # Devices (fills the rest)
+        dhead = ctk.CTkFrame(side, fg_color="transparent")
+        dhead.pack(fill="x", padx=14, pady=(10, 2))
+        self.dev_count = ctk.CTkLabel(dhead, text="DEVICES", font=(FONT, 10, "bold"),
+                                      text_color=T["muted"], anchor="w")
+        self.dev_count.pack(side="left")
+        df = ctk.CTkFrame(side, fg_color="transparent")
+        df.pack(fill="both", expand=True, padx=(14, 14))
+        self.dev_tree, dbar = self.make_tree(
+            df, ("ip", "type", "state"), ("Device", "IP", "", ""), (150, 108, 36, 76))
+        self.dev_tree.pack(side="left", fill="both", expand=True)
+        dbar.pack(side="right", fill="y")
+        self.dev_tree.bind("<<TreeviewSelect>>", self.on_device_pick)
+        self.dev_empty = ctk.CTkLabel(df, text="", text_color=T["muted"], font=(FONT, 12))
 
     def build_detail(self, body):
         T = THEME
@@ -465,8 +609,17 @@ class App:
                                     font=(FONT, 13), command=self.open_group_editor,
                                     **self.secondary)
         self.g_edit.pack(side="left")
-        self.g_members = ctk.CTkFrame(gv, fg_color=T["card"], corner_radius=6)
-        self.g_members.pack(fill="x")
+        ctk.CTkLabel(gv, text="Double-click a device to open it.", text_color=T["muted"],
+                     font=(FONT, 11), anchor="w").pack(anchor="w", pady=(0, 4))
+        gm = ctk.CTkFrame(gv, fg_color="transparent")
+        gm.pack(fill="both", expand=True)
+        self.g_members, gmbar = self.make_tree(gm, ("ip", "type", "state"),
+                                               ("Device", "IP", "Type", "State"),
+                                               (300, 130, 80, 140))
+        self.g_members.pack(side="left", fill="both", expand=True)
+        gmbar.pack(side="right", fill="y")
+        self.g_members.bind("<Double-1>", lambda e: self.g_members.focus()
+                            and self.select_device(self.g_members.focus()))
 
     def card(self, parent, title):
         T = THEME
@@ -527,7 +680,7 @@ class App:
         ctk.CTkCheckBox(opts, text="Show password", variable=self.show_pw,
                         command=lambda: self.pw_entry.configure(
                             show="" if self.show_pw.get() else "•"), **cb).pack(side="left")
-        ctk.CTkCheckBox(opts, text="Remember password (Windows Credential Manager)",
+        ctk.CTkCheckBox(opts, text="Remember password",
                         variable=self.remember_pw, command=self.on_remember_pw_changed,
                         **cb).pack(side="left", padx=(18, 0))
         self.remove_btn = ctk.CTkButton(opts, text="Remove from list", width=130, height=28,
@@ -753,7 +906,16 @@ class App:
             if d["state"] == "on":
                 d["deadline"] = self.new_deadline()
 
-    def remember(self, ip, user, dns=None, pw=None, nick=None):
+    def save_soon(self):
+        """Save settings shortly (many devices finishing at once -> one write)."""
+        if not self._save_job:
+            self._save_job = self.root.after(800, self._save_now)
+
+    def _save_now(self):
+        self._save_job = None
+        save_config(self.cfg)
+
+    def remember(self, ip, user, dns=None, pw=None, nick=None, save_now=True):
         """Save a device after a successful login: list order, names, user, password."""
         recent = [ip] + [x for x in self.cfg["recent_ips"] if x != ip]
         if ip not in self.cfg["devices"]:
@@ -765,7 +927,7 @@ class App:
             self.cfg["names"][ip] = dns
         else:
             self.cfg["names"].pop(ip, None)
-        if nick is not None:
+        if nick and nick.strip():  # never wipe a nickname with an empty one
             self.set_nickname(ip, nick)
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
@@ -777,7 +939,10 @@ class App:
             if not win_extras.save_password(ip, user, pw):
                 self.log("(could not save the password to Windows Credential Manager)", ip)
         self.refresh_sidebar()
-        save_config(self.cfg)
+        if save_now:
+            save_config(self.cfg)
+        else:
+            self.save_soon()
 
     def on_remove_ip(self):
         host = self.host()
@@ -853,6 +1018,10 @@ class App:
     # ---- active devices list -------------------------------------------
     # ---- selection -----------------------------------------------------
     def select_device(self, host):
+        self._selecting = True
+        self.group_tree.selection_remove(*self.group_tree.selection())
+        self._selecting = False
+        self._scroll_to_sel = True
         self.sel = ("device", host)
         self.ip_entry.configure(state="disabled")
         if self.ip.get() != host:
@@ -895,6 +1064,9 @@ class App:
         self.ip_entry.focus_set() if not host else self.pw_entry.focus_set()
 
     def select_group(self, name):
+        self._selecting = True
+        self.dev_tree.selection_remove(*self.dev_tree.selection())
+        self._selecting = False
         self.sel = ("group", name)
         self.group.set(name)
         self.dev_view.pack_forget()
@@ -947,14 +1119,13 @@ class App:
             if q and q not in hay:
                 continue
             out.append(ip)
-        name = lambda ip: (self.cfg["nicknames"].get(ip) or self.cfg["names"].get(ip) or ip).lower()
-        return sorted(out, key=name)
+        return sorted(out, key=lambda ip: natural_key(self.device_name(ip)))
 
     def device_dot(self, ip):
         T = THEME
         d = self.active.get(ip)
         if d:
-            if d["state"] in ("starting", "stopping"):
+            if d["state"] in ("starting", "stopping", "queued"):
                 return T["busy"]
             return T["error"] if d.get("error") else T["ok"]
         net = self.cfg["net_info"].get(ip, {}).get("lines", [])
@@ -965,6 +1136,8 @@ class App:
     def device_right(self, ip):
         d = self.active.get(ip)
         if d:
+            if d["state"] == "queued":
+                return "queued"
             if d["state"] == "starting":
                 return "turning on…"
             if d["state"] == "stopping":
@@ -981,103 +1154,101 @@ class App:
             return f"cert {m.group(1)} d"
         return ""
 
-    def refresh_sidebar(self):
-        if not hasattr(self, "side_list"):
+    def refresh_sidebar(self, now=False):
+        """Rebuild the device and group lists (coalesced: many calls -> one redraw)."""
+        if not hasattr(self, "dev_tree"):
             return
-        T = THEME
-        for w in self.side_list.winfo_children():
-            w.destroy()
-        self.side_items = {}
+        if now:
+            if self._refresh_job:
+                self.root.after_cancel(self._refresh_job)
+            self._refresh_job = None
+            self._do_refresh_sidebar()
+        elif not self._refresh_job:
+            self._refresh_job = self.root.after(40, self._do_refresh_sidebar)
+
+    def device_values(self, ip):
+        kind = {"Encoder": "ENC", "Decoder": "DEC"}.get(self.device_type(ip), "")
+        d = self.active.get(ip)
+        return (ip, kind, self.device_right(ip))
+
+    def device_image(self, ip):
+        d = self.active.get(ip)
+        if d and d["state"] == "queued":
+            return self.dot_imgs["queued"]
+        return self.dot_imgs.get(self.device_dot(ip), self.dot_imgs[THEME["idle"]])
+
+    def device_name(self, ip):
+        return self.cfg["nicknames"].get(ip) or self.cfg["names"].get(ip) or ip
+
+    def _do_refresh_sidebar(self):
+        self._refresh_job = None
         devs = self.known_devices()
         enc = sum(1 for ip in devs if self.device_type(ip) == "Encoder")
         dec = sum(1 for ip in devs if self.device_type(ip) == "Decoder")
-        self.filter_btn.configure(values=["All", "Encoders", "Decoders"])
-        self.filter_btn._buttons_dict["All"].configure(text=f"All {len(devs)}")
-        self.filter_btn._buttons_dict["Encoders"].configure(text=f"Encoders {enc}")
-        self.filter_btn._buttons_dict["Decoders"].configure(text=f"Decoders {dec}")
+        btns = self.filter_btn._buttons_dict
+        btns["All"].configure(text=f"All {len(devs)}")
+        btns["Encoders"].configure(text=f"Encoders {enc}")
+        btns["Decoders"].configure(text=f"Decoders {dec}")
 
-        def heading(text):
-            ctk.CTkLabel(self.side_list, text=text, font=(FONT, 10, "bold"),
-                         text_color=T["muted"], anchor="w").pack(fill="x", padx=8, pady=(10, 2))
-
-        heading("DEVICES")
         shown = self.filtered_devices()
+        t = self.dev_tree
+        top = t.yview()[0]
+        self._selecting = True
+        try:
+            t.delete(*t.get_children())
+            for ip in shown:
+                t.insert("", "end", iid=ip, text="  " + self.device_name(ip),
+                         image=self.device_image(ip), values=self.device_values(ip))
+            t.yview_moveto(top)  # keep the scroll position
+            sel = self.sel_ip()
+            if sel and t.exists(sel):
+                t.selection_set(sel)
+                if getattr(self, "_scroll_to_sel", False):
+                    t.see(sel)
+            self._scroll_to_sel = False
+        finally:
+            self._selecting = False
+        on = sum(1 for d in self.active.values() if d["state"] == "on")
+        self.dev_count.configure(text=f"DEVICES  ({len(shown)} shown" +
+                                 (f", {on} on)" if on else ")"))
         if not shown:
-            ctk.CTkLabel(self.side_list, text="No devices yet - click ＋ Add device."
-                         if not devs else "No matches.", font=(FONT, 12),
-                         text_color=T["muted"], anchor="w").pack(fill="x", padx=8, pady=4)
-        sel_ip = self.sel_ip()
-        for ip in shown:
-            self.side_items[ip] = self.side_item(ip, ip == sel_ip)
-        groups = sorted(self.cfg["groups"]) + [n for n in self.AUTO_GROUPS if self.group_members(n)]
-        heading("GROUPS")
-        for name in groups:
-            members = self.group_members(name)
-            on = sum(1 for ip in members if self.active.get(ip, {}).get("state") == "on")
-            selected = self.sel == ("group", name)
-            row = ctk.CTkFrame(self.side_list, corner_radius=4, height=34,
-                               fg_color=T["card"] if selected else "transparent")
-            row.pack(fill="x", padx=2, pady=1)
-            row.pack_propagate(False)
-            parts = [ctk.CTkLabel(row, text="▸", text_color=T["muted"], width=14),
-                     ctk.CTkLabel(row, text=name, text_color=T["text"], font=(FONT, 12),
-                                  anchor="w"),
-                     ctk.CTkLabel(row, text=f"{on} of {len(members)} on",
-                                  text_color=T["muted"], font=(FONT, 11))]
-            parts[0].pack(side="left", padx=(10, 6))
-            parts[1].pack(side="left", fill="x", expand=True)
-            parts[2].pack(side="right", padx=10)
-            for w in [row] + parts:
-                w.bind("<Button-1>", lambda e, n=name: self.select_group(n))
-        ctk.CTkButton(self.side_list, text="\uff0b  New group\u2026", anchor="w", height=30,
-                      fg_color="transparent", hover_color=T["card"], text_color=T["accent"],
-                      font=(FONT, 12), command=lambda: self.open_group_editor(new=True)
-                      ).pack(fill="x", padx=2, pady=(2, 0))
+            self.dev_empty.configure(text="No devices yet - click ＋ Add device or "
+                                          "Import CSV…" if not devs else "No matches.")
+            self.dev_empty.place(relx=0.5, rely=0.3, anchor="center")
+        else:
+            self.dev_empty.place_forget()
+
+        g = self.group_tree
+        groups = sorted(self.cfg["groups"], key=natural_key) + [
+            n for n in self.AUTO_GROUPS if self.group_members(n)]
+        self._selecting = True
+        try:
+            g.delete(*g.get_children())
+            for name in groups:
+                members = self.group_members(name)
+                n_on = sum(1 for ip in members if self.active.get(ip, {}).get("state") == "on")
+                g.insert("", "end", iid="g:" + name, text="  ▸  " + name,
+                         values=(f"{n_on} of {len(members)} on",))
+            if self.sel[0] == "group" and g.exists("g:" + self.sel[1]):
+                g.selection_set("g:" + self.sel[1])
+        finally:
+            self._selecting = False
         if self.sel[0] == "group":
             self.render_group()
 
-    def side_item(self, ip, selected):
-        T = THEME
-        row = ctk.CTkFrame(self.side_list, corner_radius=4, height=46,
-                           fg_color=T["card"] if selected else "transparent")
-        row.pack(fill="x", padx=2, pady=1)
-        row.pack_propagate(False)
-        if selected:
-            tk.Frame(row, bg=T["accent"], width=3).pack(side="left", fill="y")
-        dot = ctk.CTkLabel(row, text="●", font=(FONT, 13), width=14,
-                           text_color=self.device_dot(ip))
-        dot.pack(side="left", padx=(8, 6))
-        mid = ctk.CTkFrame(row, fg_color="transparent")
-        mid.pack(side="left", fill="both", expand=True, pady=3)
-        nick, dns = self.cfg["nicknames"].get(ip), self.cfg["names"].get(ip)
-        kind = {"Encoder": "ENC", "Decoder": "DEC"}.get(self.device_type(ip), "")
-        line1 = ctk.CTkFrame(mid, fg_color="transparent", height=18)
-        line1.pack(fill="x")
-        name = ctk.CTkLabel(line1, text=nick or dns or ip, font=(FONT, 12),
-                            text_color=T["text"], anchor="w", height=18)
-        name.pack(side="left")
-        clickable = [line1]
-        if kind:
-            badge = ctk.CTkLabel(line1, text=kind, font=(FONT, 9, "bold"), height=16,
-                                 corner_radius=3, fg_color=T["border"], text_color=T["muted"],
-                                 width=30)
-            badge.pack(side="left", padx=(6, 0))
-            clickable.append(badge)
-        sub_text = " · ".join(x for x in ((dns.split(".")[0] if dns and nick else
-                                               (None if dns and not nick else None)), ip) if x)
-        if not nick and not dns:
-            sub_text = "no DNS name"
-        elif not nick:
-            sub_text = ip
-        sub = ctk.CTkLabel(mid, text=sub_text, font=(FONT, 10), text_color=T["muted"],
-                           anchor="w", height=14)
-        sub.pack(fill="x")
-        right = ctk.CTkLabel(row, text=self.device_right(ip), font=(FONT, 11),
-                             text_color=T["muted"])
-        right.pack(side="right", padx=10)
-        for w in [row, dot, mid, name, sub, right] + clickable:
-            w.bind("<Button-1>", lambda e, h=ip: self.select_device(h))
-        return {"dot": dot, "right": right}
+    def on_device_pick(self, _event=None):
+        if self._selecting:
+            return
+        sel = self.dev_tree.selection()
+        if sel and sel[0] != self.sel_ip():
+            self.select_device(sel[0])
+
+    def on_group_pick(self, _event=None):
+        if self._selecting:
+            return
+        sel = self.group_tree.selection()
+        if sel and self.sel != ("group", sel[0][2:]):
+            self.select_group(sel[0][2:])
 
     # ---- right pane ----------------------------------------------------
     def render_device_header(self):
@@ -1110,8 +1281,9 @@ class App:
                                   text_color=T["error"] if bad else "#4ade80")
             self.b_primary.configure(text="Open Web Page", state="normal")
             self.b_disable.configure(state="normal")
-        elif state in ("starting", "stopping"):
-            word = "Turning on…" if state == "starting" else "Turning off…"
+        elif state in ("starting", "stopping", "queued"):
+            word = {"starting": "Turning on\u2026", "stopping": "Turning off\u2026",
+                    "queued": "Queued\u2026"}[state]
             self.d_pill.configure(text=f"  ●  {word}  ", fg_color="#3b2a0b",
                                   text_color=T["busy"])
             self.b_primary.configure(text=word, state="disabled")
@@ -1174,49 +1346,41 @@ class App:
                                    "HTTPS certificate expiry.")
 
     def render_group(self):
-        T = THEME
         name = self.sel[1]
         members = self.group_members(name)
         on = sum(1 for ip in members if self.active.get(ip, {}).get("state") == "on")
+        busy = sum(1 for ip in members
+                   if self.active.get(ip, {}).get("state") in ("queued", "starting", "stopping"))
         auto = name in self.AUTO_GROUPS
         self.g_title.configure(text=name)
         self.g_sub.configure(text=f"{len(members)} devices  ·  {on} with HTTP on"
+                                  + (f"  ·  {busy} in progress" if busy else "")
                                   + ("  ·  built automatically from card type" if auto else ""))
         self.g_edit.configure(state="disabled" if auto else "normal")
-        for w in self.g_members.winfo_children():
-            w.destroy()
-        self.member_items = {}
-        if not members:
-            ctk.CTkLabel(self.g_members, text="No devices in this group.",
-                         text_color=T["muted"], font=(FONT, 12)).pack(anchor="w", padx=14, pady=10)
-        for ip in members:
-            row = ctk.CTkFrame(self.g_members, fg_color="transparent")
-            row.pack(fill="x", padx=12, pady=4)
-            dot = ctk.CTkLabel(row, text="●", width=14, font=(FONT, 13),
-                               text_color=self.device_dot(ip))
-            dot.pack(side="left", padx=(0, 8))
-            ctk.CTkLabel(row, text=self.label_for(ip), font=(FONT, 12), text_color=T["text"],
-                         anchor="w").pack(side="left", fill="x", expand=True)
-            d = self.active.get(ip)
-            if d and d["state"] == "on":
-                ctk.CTkButton(row, text="Disable", width=64, height=24, font=(FONT, 11),
-                              command=lambda i=ip: self.disable_device(i),
-                              **self.secondary).pack(side="right", padx=(6, 0))
-                ctk.CTkButton(row, text="Open", width=56, height=24, font=(FONT, 11),
-                              command=lambda i=ip: self.open_browser(i),
-                              **self.secondary).pack(side="right", padx=(6, 0))
-            right = ctk.CTkLabel(row, text=self.device_right(ip) or "off", font=(FONT, 11),
-                                 text_color=T["muted"])
-            right.pack(side="right", padx=6)
-            self.member_items[ip] = {"dot": dot, "right": right}
+        t = self.g_members
+        t.delete(*t.get_children())
+        for ip in sorted(members, key=lambda i: natural_key(self.device_name(i))):
+            v = self.device_values(ip)
+            t.insert("", "end", iid=ip, text="  " + self.device_name(ip),
+                     image=self.device_image(ip),
+                     values=(v[0], self.device_type(ip), v[2] or "off"))
 
     # ---- live updates (called when device states change) ----------------
     def update_active_title(self):
         n = len(self.active)
         on = [self.short_name(ip) for ip, d in self.active.items() if d["state"] == "on"]
-        self.active_lbl.configure(
-            text=(f"{n} active" + (f"  ({', '.join(on[:3])}{'...' if len(on) > 3 else ''})"
-                                   if on else "")) if n else "No devices active")
+        waiting = sum(1 for d in self.active.values() if d["state"] == "queued")
+        text = "No devices active"
+        if n:
+            text = f"{len(on)} on"
+            if len(on) <= 3 and on:
+                text += f" ({', '.join(on)})"
+            if waiting:
+                text += f"  ·  {waiting} queued"
+            busy = n - len(on) - waiting
+            if busy:
+                text += f"  ·  {busy} switching"
+        self.active_lbl.configure(text=text)
         self.refresh_buttons()
         self.refresh_sidebar()
         if self.sel[0] in ("device", "new"):
@@ -1230,16 +1394,15 @@ class App:
         self.update_active_title()
 
     def update_row(self, ip):
-        """Light refresh: dots, countdowns and the selected device's header."""
-        for items in (self.side_items, self.member_items):
-            w = items.get(ip)
-            if w:
-                w["dot"].configure(text_color=self.device_dot(ip))
-                w["right"].configure(text=self.device_right(ip) or
-                                     ("off" if items is self.member_items else ""))
+        """Light refresh of one device: dot, countdown and the selected header."""
+        for tree in (self.dev_tree, self.g_members):
+            if tree.exists(ip):
+                v = self.device_values(ip)
+                if tree is self.g_members:
+                    v = (v[0], self.device_type(ip), v[2] or "off")
+                tree.item(ip, image=self.device_image(ip), values=v)
         if self.sel_ip() == ip:
             self.render_device_header()
-        self.refresh_buttons()
 
     # ---- auto-off timer ------------------------------------------------
     def new_deadline(self):
@@ -1260,7 +1423,7 @@ class App:
                 d["deadline"] = None
                 self.log("Auto-off timer reached - turning the web interface off.", ip)
                 self.disable_device(ip, auto=True)
-            else:
+            elif self.dev_tree.exists(ip) or self.sel_ip() == ip:
                 self.update_row(ip)
         self.root.after(1000, self.tick)
 
@@ -1297,11 +1460,51 @@ class App:
             if nick.strip() and ip not in self.cfg["nicknames"]:
                 self.set_nickname(ip, nick)
             self.active[ip] = {"ip": ip, "dns": dns, "user": user, "pw": pw, "ssh": None,
-                               "ssh_lost": False, "deadline": None, "state": "starting"}
+                               "ssh_lost": False, "deadline": None, "state": "queued",
+                               "nick": nick, "open_page": open_page}
+            self.queue.append(ip)
             self.add_row(ip)
-            self.enable_device(ip, dns, user, pw, nick, open_page)
+            self.pump_queue()
 
         self.in_thread(resolve, resolved)
+
+    def pump_queue(self):
+        """Start queued devices, at most max_parallel switching on at once."""
+        limit = max(1, int(self.cfg.get("max_parallel", 8)))
+        while self.queue:
+            running = sum(1 for d in self.active.values() if d["state"] == "starting")
+            if running >= limit:
+                break
+            ip = self.queue.popleft()
+            d = self.active.get(ip)
+            if not d or d["state"] != "queued":
+                continue
+            d["state"] = "starting"
+            self.update_row(ip)
+            self.enable_device(ip, d["dns"], d["user"], d["pw"], d["nick"], d["open_page"])
+        self.update_active_title()
+
+    def batch_done(self, ip, ok, why=""):
+        """Record a group-operation result; one summary when all are finished."""
+        b = self.batch
+        if not b or ip not in b["pending"]:
+            return
+        b["pending"].discard(ip)
+        (b["ok"] if ok else b["fail"]).append(f"{self.label_for(ip)}" + (f": {why}" if why else ""))
+        done = len(b["ok"]) + len(b["fail"])
+        self.set_status(f"{b['action']} \"{b['name']}\": {done} of {b['total']} done"
+                        + (f", {len(b['fail'])} failed" if b["fail"] else ""),
+                        "error" if b["fail"] else "busy")
+        if not b["pending"]:
+            self.batch = None
+            msg = f"{b['action']} group \"{b['name']}\": {len(b['ok'])} of {b['total']} succeeded."
+            if b["fail"]:
+                msg += f"\n\nFailed ({len(b['fail'])}):\n" + "\n".join(b["fail"][:25])
+                if len(b["fail"]) > 25:
+                    msg += f"\n...and {len(b['fail']) - 25} more (see the Log tab)"
+            self.log(msg.replace("\n\n", " - ").replace("\n", "; "))
+            self.set_status(msg.splitlines()[0], "error" if b["fail"] else "ok")
+            (messagebox.showwarning if b["fail"] else messagebox.showinfo)(APP_NAME, msg)
 
     def enable_device(self, ip, dns, user, pw, nick, open_page=True):
         on_cmds, _, _, port, name = self.mode()
@@ -1340,19 +1543,29 @@ class App:
             return up, ssh, lines
 
         def done(res, err):
+            in_batch = bool(self.batch and ip in self.batch["pending"])
             if err:
                 self.remove_row(ip)
+                self.pump_queue()
                 trusted = self.host_key_prompt(err)
                 if trusted:
                     self.enable_host(ip, user, pw, nick, open_page)
                 elif trusted is None:
-                    self.fail(err, ip)
+                    if in_batch:
+                        log("ERROR: " + err)
+                        self.batch_done(ip, False, str(err).splitlines()[0])
+                    else:
+                        self.fail(err, ip)
+                else:
+                    self.batch_done(ip, False, "host key changed")
                 return
+            self.pump_queue()
             up, ssh, lines = res
             if lines:
                 self.cfg["device_info"][ip] = {"lines": lines,
                                                "time": time.strftime("%Y-%m-%d %H:%M")}
-            self.remember(ip, user, dns, pw, nick if self.host() in (ip, dns) else None)
+            self.remember(ip, user, dns, pw, nick if self.host() in (ip, dns) else None,
+                          save_now=not in_batch)
             if self.host() in (ip, dns):
                 self.select_device(ip)
             log(f"{name} ENABLED by {win_extras.who()}")
@@ -1365,14 +1578,19 @@ class App:
             self.update_row(ip)
             self.update_active_title()
             self.refresh_buttons()
-            self.refresh_group_menu()  # device type may now be known
             if up:
+                if in_batch:
+                    self.batch_done(ip, True)
+                    return
                 self.set_status(f"{name} is ON at {self.label_for(ip, dns)}.", "ok")
                 if open_page:
                     self.open_browser(ip)
                 return
             d["error"] = True
             self.update_row(ip)
+            if in_batch:
+                self.batch_done(ip, False, f"started, but port {port} not answering")
+                return
             self.set_status(f"{name} started on {self.label_for(ip, dns)} but the web page "
                             "is not answering.", "error")
             messagebox.showwarning(
@@ -1441,7 +1659,17 @@ class App:
 
         self.in_thread(resolve, resolved)
 
+    def cancel_queued(self, ips=None):
+        """Drop devices still waiting in the queue (they were never switched on)."""
+        for ip, d in list(self.active.items()):
+            if d["state"] == "queued" and (ips is None or ip in ips):
+                self.active.pop(ip, None)
+                self.batch_done(ip, False, "cancelled")
+        self.queue = deque(ip for ip in self.queue if ip in self.active)
+        self.update_active_title()
+
     def on_disable_all(self):
+        self.cancel_queued()
         for ip, d in list(self.active.items()):
             if d["state"] == "on":
                 self.disable_device(ip)
@@ -1560,17 +1788,41 @@ class App:
         name = self.group.get()
         members = self.group_members(name)
         if not members:
-            messagebox.showinfo(APP_NAME, "This group has no devices. Click Edit to add some.")
+            messagebox.showinfo(APP_NAME, "This group has no devices. Click Edit Group to add some.")
             return
-        self.log(f"Enabling group \"{name}\" ({len(members)} devices)")
-        for ip in members:
-            d = self.active.get(ip)
-            if d:
-                continue  # already on or switching
-            user, pw = self.creds_for(ip)
-            if not pw:
-                self.log("Skipped - no password.", ip)
-                continue
+        todo = [ip for ip in members if ip not in self.active]
+        if not todo:
+            self.set_status(f"All devices in \"{name}\" are already on or in progress.", "idle")
+            return
+        # Passwords: saved ones are used; ask ONCE for everything that has none.
+        creds, missing = {}, []
+        for ip in todo:
+            user = self.cfg["users"].get(ip) or self.cfg.get("username", "admin")
+            pw = win_extras.get_password(ip, user)
+            if pw:
+                creds[ip] = (user, pw)
+            else:
+                missing.append(ip)
+        if missing:
+            from tkinter import simpledialog
+            pw = simpledialog.askstring(
+                APP_NAME, f"{len(missing)} of {len(todo)} devices in \"{name}\" have no saved "
+                          "password.\n\nPassword to use for them (it is saved for each device "
+                          "that accepts it):", show="•", parent=self.root)
+            if pw:
+                for ip in missing:
+                    creds[ip] = (self.cfg["users"].get(ip) or self.cfg.get("username", "admin"), pw)
+            else:
+                for ip in missing:
+                    self.log("Skipped - no password.", ip)
+        if not creds:
+            return
+        if len(creds) > 1:
+            self.batch = {"name": name, "action": "Enable", "total": len(creds),
+                          "pending": set(creds), "ok": [], "fail": []}
+        limit = int(self.cfg.get("max_parallel", 8))
+        self.log(f"Enabling group \"{name}\" ({len(creds)} devices, {limit} at a time)")
+        for ip, (user, pw) in creds.items():
             self.enable_host(ip, user, pw, open_page=False)
 
     def on_disable_group(self):
@@ -1578,28 +1830,48 @@ class App:
         members = self.group_members(name)
         if not members:
             return
+        self.cancel_queued(set(members))
         self.log(f"Disabling group \"{name}\" ({len(members)} devices)")
-        for ip in members:
-            d = self.active.get(ip)
-            if d:
-                if d["state"] == "on":
-                    self.disable_device(ip)
-                continue
-            # Not on from this app - only log in if its web server is answering.
-            def check(ip=ip):
-                return port_open(ip, 80)
+        on_here = [ip for ip in members if self.active.get(ip, {}).get("state") == "on"]
+        for ip in on_here:
+            self.disable_device(ip)
+        others = [ip for ip in members if ip not in self.active]
+        if not others:
+            return
+        # Not on from this app: check which web servers answer, then log in to those.
+        workers = max(1, int(self.cfg.get("check_parallel", 32)))
 
-            def checked(up, err, ip=ip):
-                if not up:
-                    self.log("HTTP already off.", ip)
-                    return
-                user, pw = self.creds_for(ip)
+        def check():
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(workers, len(others))) as pool:
+                return [ip for ip, up in zip(others, pool.map(lambda i: port_open(i, 80), others))
+                        if up]
+
+        def checked(up_list, err):
+            if err or not up_list:
+                self.log(f"{len(others)} other device(s) in \"{name}\" already have HTTP off.")
+                return
+            missing = []
+            for ip in up_list:
+                user = self.cfg["users"].get(ip) or self.cfg.get("username", "admin")
+                pw = win_extras.get_password(ip, user)
                 if pw:
                     self.disable_device(ip, user=user, pw=pw)
                 else:
-                    self.log("Skipped - no password.", ip)
+                    missing.append((ip, user))
+            if missing:
+                from tkinter import simpledialog
+                pw = simpledialog.askstring(
+                    APP_NAME, f"{len(missing)} device(s) in \"{name}\" have HTTP on but no "
+                              "saved password.\n\nPassword to use for them:", show="•",
+                    parent=self.root)
+                for ip, user in missing:
+                    if pw:
+                        self.disable_device(ip, user=user, pw=pw)
+                    else:
+                        self.log("Skipped - no password.", ip)
 
-            self.in_thread(check, checked)
+        self.in_thread(check, checked)
 
     def open_group_editor(self, new=False):
         GroupEditor(self, new)
@@ -1675,8 +1947,14 @@ class App:
                     return row, None, None
                 return row, ip, (host if host != ip else reverse_dns(ip, timeout=2.0))
 
-            with ThreadPoolExecutor(max_workers=min(16, len(rows))) as pool:
-                return list(pool.map(resolve, rows))
+            out, n = [], 0
+            with ThreadPoolExecutor(max_workers=min(32, len(rows))) as pool:
+                for r in pool.map(resolve, rows):
+                    out.append(r)
+                    n += 1
+                    if n % 10 == 0:
+                        self.set_status(f"Importing ... looked up {n} of {len(rows)}")
+            return out
 
         def done(results, err):
             if err:
@@ -1755,12 +2033,16 @@ class App:
         self.set_status(f"Exported {len(devices)} devices (no passwords).", "idle")
 
     # ---- checks --------------------------------------------------------
-    def probe(self, ip):
-        """Network checks for one device (runs in a worker thread). Changes nothing."""
+    def probe(self, ip, quick=False):
+        """Network checks for one device (runs in a worker thread). Changes nothing.
+
+        quick=True (bulk checks) pings twice with shorter timeouts.
+        """
         ssh_port = int(self.cfg["ssh_port"])
-        res = {"ssh": port_open(ip, ssh_port), "http": port_open(ip, 80),
-               "https": port_open(ip, 443)}
-        res["ping"] = ping_stats(ip)
+        t = 1.0 if quick else 2.0
+        res = {"ssh": port_open(ip, ssh_port, t), "http": port_open(ip, 80, t),
+               "https": port_open(ip, 443, t)}
+        res["ping"] = ping_stats(ip, count=2, timeout_ms=700) if quick else ping_stats(ip)
         res["cert"] = cert_info(ip) if res["https"] else None
         return res
 
@@ -1838,10 +2120,17 @@ class App:
             return
 
         def work():
-            from concurrent.futures import ThreadPoolExecutor
-            self.set_status(f"Checking {len(ips)} devices (ping, ports, certificates) ...")
-            with ThreadPoolExecutor(max_workers=len(ips)) as pool:
-                return list(zip(ips, pool.map(self.probe, ips)))
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            workers = max(1, min(int(self.cfg.get("check_parallel", 32)), len(ips)))
+            results, done_n = {}, 0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {pool.submit(self.probe, ip, len(ips) > 20): ip for ip in ips}
+                for f in as_completed(futs):
+                    results[futs[f]] = f.result()
+                    done_n += 1
+                    if done_n % 5 == 0 or done_n == len(ips):
+                        self.set_status(f"Checking devices ... {done_n} of {len(ips)}")
+            return [(ip, results[ip]) for ip in ips]
 
         def done(results, err):
             if err:
@@ -1879,10 +2168,15 @@ class App:
             save_config(self.cfg)
             self.show_device_info(self.host())
             warn = []
+            def capped(items):
+                more = f"\n...and {len(items) - 20} more (see the Log tab)" if len(items) > 20 else ""
+                return "\n".join(items[:20]) + more
             if left_on:
-                warn.append("HTTP is ON (not turned on by this app) on:\n" + "\n".join(left_on))
+                warn.append(f"HTTP is ON (not turned on by this app) on {len(left_on)}:\n"
+                            + capped(left_on))
             if certs:
-                warn.append("Certificates expired or expiring soon:\n" + "\n".join(certs))
+                warn.append(f"Certificates expired or expiring soon ({len(certs)}):\n"
+                            + capped(certs))
             if warn:
                 self.set_status(f"{len(left_on)} left on, {len(certs)} certificate problem(s).",
                                 "error")
@@ -1920,6 +2214,7 @@ class App:
         """While closing: once nothing is still switching, close (or ask)."""
         if not self.closing:
             return
+        self.cancel_queued()
         if any(d["state"] != "on" for d in self.active.values()):
             return  # still working on some
         if not self.active:

@@ -26,6 +26,10 @@ Other behaviour:
 - *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** (always under the Groups list) and change them with **Edit Group...**.
 - Closing the window while devices are on offers to turn them all off first.
 
+## Large fleets
+
+The app is built for hundreds of units (tested with 450): the device and group lists are native lists that redraw in milliseconds, **Enable Group** switches devices on 8 at a time (`max_parallel`) with the rest shown as *queued*, asks **once** for a password to use for any devices without a saved one, and shows a single summary at the end instead of a pop-up per device. **Check All** checks 32 devices at a time with a progress count. The group editor has a filter and *Tick all shown* / *Untick all shown*.
+
 ## Importing devices from a CSV
 
 Click **Import CSV...** (bottom of the device list). The file needs a header row; only `ip` is required:
@@ -71,6 +75,8 @@ The app saves `makito_helper.json` next to the exe (or in `%APPDATA%\MakitoHelpe
 | `web_url` | `http://{ip}/` | Page opened in the browser |
 | `info_command` | `haiversion` | Read-only command whose model/serial/firmware lines are logged on connect (`""` to skip) |
 | `cert_warn_days` | `30` | Warn when the HTTPS certificate expires within this many days |
+| `max_parallel` | `8` | How many devices are switched on at the same time; the rest wait in a queue (Enable Group, many enables) |
+| `check_parallel` | `32` | How many devices Check All / Disable Group check at the same time |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 
