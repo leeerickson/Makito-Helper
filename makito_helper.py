@@ -8,6 +8,7 @@ import webbrowser
 from tkinter import messagebox
 
 import customtkinter as ctk
+from PIL import Image
 
 from makito_ssh import MakitoError, run_commands, wait_for_port
 
@@ -29,6 +30,12 @@ def _config_path():
     base = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
                            else os.path.abspath(__file__))
     return os.path.join(base, "makito_helper.json")
+
+
+def resource_path(rel):
+    """Path to a bundled file, both from source and inside the PyInstaller exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
 
 
 def load_config():
@@ -90,14 +97,24 @@ class App:
         header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=72)
         header.pack(fill="x")
         header.pack_propagate(False)
+        try:
+            logo = Image.open(resource_path(os.path.join("assets", "haivision_logo.png")))
+            h = 24
+            self.logo_img = ctk.CTkImage(logo, size=(round(logo.width * h / logo.height), h))
+            ctk.CTkLabel(header, image=self.logo_img, text="").pack(
+                side="left", padx=(20, 16))
+            tk.Frame(header, bg=T["divider"], width=1).pack(
+                side="left", fill="y", pady=18)
+        except Exception:
+            pass  # logo missing - header still works without it
         htxt = ctk.CTkFrame(header, fg_color="transparent")
-        htxt.pack(side="left", padx=20, pady=12)
-        ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0
-                     ).pack(fill="x")
-        ctk.CTkLabel(htxt, text="MAKITO HELPER", text_color=T["accent"],
-                     font=(FONT, 20, "bold")).pack(anchor="w")
+        htxt.pack(side="left", padx=16, pady=12)
+        ctk.CTkLabel(htxt, text="MAKITO HELPER", text_color=T["text"],
+                     font=(FONT, 16, "bold")).pack(anchor="w")
         ctk.CTkLabel(htxt, text="Enable the Makito web interface over SSH",
                      text_color=T["muted"], font=(FONT, 12)).pack(anchor="w")
+        ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0
+                     ).pack(fill="x")
 
         body = ctk.CTkFrame(root, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=20, pady=18)
