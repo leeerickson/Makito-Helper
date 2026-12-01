@@ -52,15 +52,17 @@ def save_config(cfg):
 # ---- Colors -------------------------------------------------------------
 # Change these to match your brand. Every color in the window comes from here.
 THEME = {
-    "bg": "#0F1724",          # window background
-    "header": "#0A111C",      # top bar
-    "card": "#172233",        # panel behind the inputs
-    "input": "#0F1724",       # input box fill
-    "border": "#2A3A52",      # input/outline borders
-    "text": "#E8EEF6",        # main text
-    "muted": "#8A9AB2",       # labels, hints
-    "accent": "#E4002B",      # primary button
-    "accent_hover": "#B80023",
+    # Sampled from haivision.com
+    "bg": "#0B1218",          # window background (site hero)
+    "header": "#101920",      # top bar (site nav)
+    "card": "#16222C",        # panel behind the inputs
+    "input": "#0B1218",       # input box fill
+    "border": "#2C3A46",      # input/outline borders
+    "divider": "#4D585A",     # thin line under the header (site nav divider)
+    "text": "#FFFFFF",        # main text
+    "muted": "#8FA0AD",       # labels, hints
+    "accent": "#00A2E0",      # primary button / logo blue
+    "accent_hover": "#0087BC",
     "ok": "#22C55E",          # status dot: HTTP on
     "busy": "#F59E0B",        # status dot: working
     "error": "#EF4444",       # status dot: error
@@ -88,11 +90,11 @@ class App:
         header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=72)
         header.pack(fill="x")
         header.pack_propagate(False)
-        ctk.CTkFrame(header, fg_color=T["accent"], width=4, corner_radius=0
-                     ).pack(side="left", fill="y")
         htxt = ctk.CTkFrame(header, fg_color="transparent")
-        htxt.pack(side="left", padx=18, pady=12)
-        ctk.CTkLabel(htxt, text=APP_NAME, text_color=T["text"],
+        htxt.pack(side="left", padx=20, pady=12)
+        ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0
+                     ).pack(fill="x")
+        ctk.CTkLabel(htxt, text="MAKITO HELPER", text_color=T["accent"],
                      font=(FONT, 20, "bold")).pack(anchor="w")
         ctk.CTkLabel(htxt, text="Enable the Makito web interface over SSH",
                      text_color=T["muted"], font=(FONT, 12)).pack(anchor="w")
@@ -101,7 +103,7 @@ class App:
         body.pack(fill="both", expand=True, padx=20, pady=18)
 
         # Connection card
-        card = ctk.CTkFrame(body, fg_color=T["card"], corner_radius=12)
+        card = ctk.CTkFrame(body, fg_color=T["card"], corner_radius=6)
         card.pack(fill="x")
         card.columnconfigure(0, weight=1)
         card.columnconfigure(1, weight=1)
@@ -110,7 +112,7 @@ class App:
             ctk.CTkLabel(card, text=label, text_color=T["muted"],
                          font=(FONT, 12)).grid(row=row, column=col, columnspan=colspan,
                                                sticky="w", padx=16, pady=(14 if row == 0 else 6, 2))
-            e = ctk.CTkEntry(card, height=38, corner_radius=8, border_width=1,
+            e = ctk.CTkEntry(card, height=38, corner_radius=3, border_width=1,
                              fg_color=T["input"], border_color=T["border"],
                              text_color=T["text"], font=(FONT, 14), **kw)
             e.grid(row=row + 1, column=col, columnspan=colspan, sticky="ew", padx=16)
@@ -139,12 +141,12 @@ class App:
         btns.columnconfigure(0, weight=3)
         btns.columnconfigure(1, weight=1)
         self.open_btn = ctk.CTkButton(
-            btns, text="Enable HTTP & Open Web UI", height=44, corner_radius=8,
+            btns, text="Enable HTTP & Open Web UI", height=44, corner_radius=2,
             font=(FONT, 14, "bold"), fg_color=T["accent"], hover_color=T["accent_hover"],
             text_color="#FFFFFF", text_color_disabled="#D9D9D9", command=self.on_open)
         self.open_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self.exit_btn = ctk.CTkButton(
-            btns, text="Exit", height=44, corner_radius=8, font=(FONT, 14),
+            btns, text="Exit", height=44, corner_radius=2, font=(FONT, 14),
             fg_color="transparent", border_width=1, border_color=T["border"],
             hover_color=T["card"], text_color=T["text"], command=self.on_exit)
         self.exit_btn.grid(row=0, column=1, sticky="ew")
@@ -162,7 +164,7 @@ class App:
         # Log
         ctk.CTkLabel(body, text="ACTIVITY LOG", text_color=T["muted"],
                      font=(FONT, 11, "bold")).pack(anchor="w", pady=(6, 4))
-        self.log_box = ctk.CTkTextbox(body, corner_radius=10, border_width=1,
+        self.log_box = ctk.CTkTextbox(body, corner_radius=4, border_width=1,
                                       border_color=T["border"], fg_color=T["header"],
                                       text_color="#B8C4D6", font=(MONO, 12),
                                       state="disabled", wrap="word")
