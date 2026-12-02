@@ -26,6 +26,14 @@ Other behaviour:
 - *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** (always under the Groups list) and change them with **Edit Group...**.
 - Closing the window while devices are on offers to turn them all off first.
 
+## Working faster
+
+- **Select several devices** with Ctrl-click / Shift-click (Ctrl+A for all shown); a bar appears with **Enable / Disable / Check** for just those devices.
+- **Right-click** a device (or a selection) for Enable & Open, Open web page, Disable, Check status, Copy IP address, **Add to group** (or a new group with the selection) and Remove.
+- **Sort** the device list by clicking a column heading - Device, IP, Type, **Firmware**, **Cert** (days left; `⚠` = expiring soon, `✖` = expired) or State.
+- **Keyboard:** Ctrl+F search, Enter enable/open the selection, F5 check status, Delete remove, Esc clear the search.
+- Hover over buttons and list cells for **tooltips**; routine successes appear as a small notice in the corner, errors still pop up. A progress bar shows group operations, Check All and imports.
+
 ## Large fleets
 
 The app is built for hundreds of units (tested with 450): the device and group lists are native lists that redraw in milliseconds, **Enable Group** switches devices on 8 at a time (`max_parallel`) with the rest shown as *queued*, asks **once** for a password to use for any devices without a saved one, and shows a single summary at the end instead of a pop-up per device. **Check All** checks 32 devices at a time with a progress count. The group editor has a filter and *Tick all shown* / *Untick all shown*.
