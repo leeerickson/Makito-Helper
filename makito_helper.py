@@ -78,10 +78,15 @@ _data_dir = None
 def data_dir():
     """Where settings, logs and saved host keys go.
 
-    Next to the exe when that folder is writable (portable use); otherwise
+    Windows: next to the exe when that folder is writable (portable use); otherwise
     %APPDATA%\\MakitoHelper (e.g. when installed under Program Files).
+    macOS app: ~/Library/Application Support/MakitoHelper (never inside the signed
+    .app bundle - writing there would break its code signature).
     """
     global _data_dir
+    if _data_dir is None and sys.platform == "darwin" and getattr(sys, "frozen", False):
+        _data_dir = os.path.expanduser("~/Library/Application Support/MakitoHelper")
+        os.makedirs(_data_dir, exist_ok=True)
     if _data_dir is None:
         base = app_dir()
         try:
@@ -161,8 +166,12 @@ THEME = {
     "error": "#EF4444",       # status dot: error
     "idle": "#64748B",        # status dot: idle
 }
-FONT = "Segoe UI"
-MONO = "Consolas"
+if sys.platform == "darwin":
+    FONT, MONO = "Helvetica Neue", "Menlo"
+elif sys.platform.startswith("win"):
+    FONT, MONO = "Segoe UI", "Consolas"
+else:
+    FONT, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 uw.THEME = THEME
 
 
@@ -847,7 +856,11 @@ class App:
         folder = os.path.join(data_dir(), "logs")
         os.makedirs(folder, exist_ok=True)
         try:
-            os.startfile(folder)  # Windows Explorer
+            if sys.platform == "darwin":
+                import subprocess
+                subprocess.Popen(["open", folder])  # Finder
+            else:
+                os.startfile(folder)  # Windows Explorer
         except Exception:
             messagebox.showinfo(APP_NAME, f"Logs are saved in:\n{folder}")
 
@@ -1124,7 +1137,9 @@ class App:
                              compound="left", command=cmd, accelerator=accel or "")
         self.ctx_item = item
         self.dev_tree.bind("<Button-3>", self.on_context_menu)
-        self.dev_tree.bind("<Button-2>", self.on_context_menu)  # some trackpads
+        self.dev_tree.bind("<Button-2>", self.on_context_menu)  # macOS right-click / trackpads
+        self.dev_tree.bind("<Control-Button-1>" if sys.platform == "darwin" else "<Button-3>",
+                           self.on_context_menu)                # Mac: Ctrl-click
         self.g_members.bind("<Button-3>", self.on_member_menu)
 
     def on_member_menu(self, event):
@@ -1239,14 +1254,18 @@ class App:
                 self.clear_search()
                 self.refresh_sidebar(now=True)
 
-        self.root.bind("<Control-f>", search)
-        self.root.bind("<Control-F>", search)
+        mod = "Command" if sys.platform == "darwin" else "Control"   # Cmd on a Mac
+        select_all = lambda e: (self.dev_tree.selection_set(self.dev_tree.get_children()),
+                                self.on_device_pick(), "break")[-1]
+        self.root.bind(f"<{mod}-f>", search)
+        self.root.bind(f"<{mod}-F>", search)
         self.root.bind("<F5>", f5)
+        self.root.bind(f"<{mod}-r>", f5)
         self.root.bind("<Delete>", delete)
+        self.root.bind("<BackSpace>", delete)  # the Mac "delete" key
         self.root.bind("<Escape>", escape)
         self.dev_tree.bind("<Return>", enter)
-        self.dev_tree.bind("<Control-a>", lambda e: (self.dev_tree.selection_set(
-            self.dev_tree.get_children()), self.on_device_pick(), "break")[-1])
+        self.dev_tree.bind(f"<{mod}-a>", select_all)
 
     def add_tooltips(self):
         tips = {
@@ -2662,7 +2681,50 @@ class App:
             self.closing = False
 
 
+def selftest(report_path):
+    """Start the real window, check the bundled pieces, write a JSON report, exit.
+
+    Used by the build to prove the packaged app starts on a real Windows / Mac
+    machine:  MakitoHelper --selftest report.json
+    """
+    import json as _json
+    import traceback
+    report = {"version": __version__, "platform": sys.platform, "ok": False}
+    try:
+        ctk.set_appearance_mode("dark")
+        root = ctk.CTk()
+        app = App(root)
+
+        def finish():
+            try:
+                report["icons"] = all(uw.icon(n, c) is not None for n, c in
+                                      [("power", "white"), ("globe", "white"),
+                                       ("triangle-alert", "red"), ("search", "muted")])
+                report["app_icon"] = os.path.exists(resource_path(os.path.join("assets", "app_icon.png")))
+                report["logo"] = hasattr(app, "logo_img")
+                kr = win_extras._kr().get_keyring()
+                report["keyring"] = type(kr).__module__ + "." + type(kr).__name__
+                report["password_store_ok"] = "fail" not in report["keyring"].lower()
+                report["data_dir"] = data_dir()
+                report["window"] = f"{root.winfo_width()}x{root.winfo_height()}"
+                report["ok"] = all(report[k] for k in ("icons", "app_icon", "logo",
+                                                        "password_store_ok"))
+            except Exception:
+                report["error"] = traceback.format_exc()
+            root.destroy()
+        root.after(2500, finish)
+        root.mainloop()
+    except Exception:
+        report["error"] = traceback.format_exc()
+    with open(report_path, "w", encoding="utf-8") as f:
+        _json.dump(report, f, indent=2)
+    sys.exit(0 if report["ok"] else 1)
+
+
 def main():
+    if "--selftest" in sys.argv:
+        i = sys.argv.index("--selftest")
+        selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else "selftest.json")
     try:
         from ctypes import windll  # crisp text on high-DPI Windows screens
         windll.shcore.SetProcessDpiAwareness(1)

@@ -106,11 +106,26 @@ If your firmware uses different commands (for example, if it needs `service http
 
 Bump `__version__` in `version.py` and commit to `main`. Then either push a matching tag (`git tag v1.1.0 && git push origin v1.1.0`) or create a release on GitHub (*Releases > Draft a new release*, new tag `v1.1.0` on `main`, *Publish*). GitHub Actions builds the exe and attaches it to the release.
 
-### Code signing
+### Code signing (Windows)
 
-The build signs the exe automatically when the repository has two secrets (*Settings > Secrets and variables > Actions*):
+The build signs `MakitoHelper.exe` automatically as soon as the repository has the secrets for **one** of these options (*Settings > Secrets and variables > Actions > New repository secret*). Until then the exe is built unsigned. Every build log has a **Show signature** step that says whether the exe was signed and by whom.
 
-- `SIGNING_CERT_PFX_BASE64` - your code-signing certificate (.pfx) encoded as base64 (PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`)
-- `SIGNING_CERT_PASSWORD` - the .pfx password
+**Option A - Microsoft Trusted Signing (recommended for most organizations).** Microsoft's cloud signing service (Azure); no hardware token, low monthly cost, trusted by Windows and SmartScreen. In Azure: create a *Trusted Signing account* and a *certificate profile* (Public Trust, after identity validation of the organization), then an *app registration* with the **Trusted Signing Certificate Profile Signer** role on that profile. Add these secrets:
 
-Without them the exe is built unsigned (Windows SmartScreen may warn on first run).
+| Secret | Value |
+|---|---|
+| `AZURE_TENANT_ID` | Directory (tenant) ID |
+| `AZURE_CLIENT_ID` | App registration (client) ID |
+| `AZURE_CLIENT_SECRET` | A client secret of that app registration |
+| `TRUSTED_SIGNING_ENDPOINT` | Region endpoint of the account, e.g. `https://eus.codesigning.azure.net/` |
+| `TRUSTED_SIGNING_ACCOUNT` | Trusted Signing account name |
+| `TRUSTED_SIGNING_PROFILE` | Certificate profile name (case-sensitive) |
+
+**Option B - a `.pfx` certificate**, typically issued by your agency's own certificate authority (trusted on agency-managed PCs). Certificates from public authorities (DigiCert, Sectigo, ...) can no longer be exported as `.pfx` - they live on a hardware token or the provider's cloud signing service - so use option A, or ask for those to be added. Secrets:
+
+| Secret | Value |
+|---|---|
+| `SIGNING_CERT_PFX_BASE64` | The .pfx encoded as base64 (PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) |
+| `SIGNING_CERT_PASSWORD` | The .pfx password |
+
+If both are configured, option A is used. Each build also **self-tests** the packaged exe on a Windows machine (`MakitoHelper.exe --selftest report.json`: window opens, icons and logo load, Credential Manager is reachable) and fails if it doesn't start.

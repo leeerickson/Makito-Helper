@@ -14,8 +14,12 @@ import customtkinter as ctk
 from PIL import Image
 
 THEME = {}          # filled in by makito_helper (same dict object as its THEME)
-FONT = "Segoe UI"
-MONO = "Consolas"
+if sys.platform == "darwin":
+    FONT, MONO = "Helvetica Neue", "Menlo"
+elif sys.platform.startswith("win"):
+    FONT, MONO = "Segoe UI", "Consolas"
+else:
+    FONT, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 _base_dir = os.path.dirname(os.path.abspath(__file__))
 
 

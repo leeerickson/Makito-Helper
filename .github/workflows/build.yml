@@ -19,6 +19,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # which signing method is configured (true/false), used by the signing steps
+      HAS_TRUSTED_SIGNING: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.TRUSTED_SIGNING_ACCOUNT != '' }}
+      HAS_PFX: ${{ secrets.SIGNING_CERT_PFX_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,11 +32,33 @@ jobs:
       - run: python make_version_file.py
       - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data customtkinter --add-data "assets;assets" --hidden-import keyring.backends.Windows --version-file version_info.txt --icon assets/app_icon.ico --name MakitoHelper makito_helper.py
 
-      # Code signing - runs only when the repository has these two secrets:
-      #   SIGNING_CERT_PFX_BASE64  (the .pfx certificate, base64-encoded)
-      #   SIGNING_CERT_PASSWORD
-      - name: Sign exe
-        if: env.SIGN_PFX != ''
+      # ---- Code signing (runs only when the matching repository secrets exist) ----
+      # Option A - Microsoft Trusted Signing (Azure). Secrets:
+      #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET   (app registration with the
+      #     "Trusted Signing Certificate Profile Signer" role)
+      #   TRUSTED_SIGNING_ENDPOINT   e.g. https://eus.codesigning.azure.net/
+      #   TRUSTED_SIGNING_ACCOUNT    the Trusted Signing account name
+      #   TRUSTED_SIGNING_PROFILE    the certificate profile name (case-sensitive)
+      - name: Sign exe (Microsoft Trusted Signing)
+        if: env.HAS_TRUSTED_SIGNING == 'true'
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # Option B - a .pfx code-signing certificate (e.g. from your agency's own CA). Secrets:
+      #   SIGNING_CERT_PFX_BASE64  (the .pfx, base64-encoded)   SIGNING_CERT_PASSWORD
+      - name: Sign exe (.pfx certificate)
+        if: env.HAS_PFX == 'true' && env.HAS_TRUSTED_SIGNING != 'true'
         shell: pwsh
         env:
           SIGN_PFX: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
@@ -41,7 +67,25 @@ jobs:
           [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:SIGN_PFX))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           & $signtool.FullName sign /f cert.pfx /p $env:SIGN_PWD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\MakitoHelper.exe
+          if ($LASTEXITCODE -ne 0) { Remove-Item cert.pfx; exit 1 }
           Remove-Item cert.pfx
+
+      - name: Show signature
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature dist\MakitoHelper.exe
+          Write-Host "Signature status: $($sig.Status)"
+          if ($sig.SignerCertificate) { Write-Host "Signed by: $($sig.SignerCertificate.Subject)"; Write-Host "Expires:   $($sig.SignerCertificate.NotAfter)" }
+          else { Write-Host "Not signed (add signing secrets to sign - see README > Code signing)" }
+          "status=$($sig.Status)" >> $env:GITHUB_STEP_SUMMARY
+
+      # Prove the packaged (and signed) exe starts on a real Windows machine.
+      - name: Self-test the exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\MakitoHelper.exe -ArgumentList '--selftest', "$PWD\selftest.json" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { Write-Error "Self-test failed (exit $($p.ExitCode))"; exit 1 }
 
       - uses: actions/upload-artifact@v4
         with:

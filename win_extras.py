@@ -15,13 +15,16 @@ _keyring = None
 
 
 def _kr():
-    """The keyring module, set up to use Windows Credential Manager directly."""
+    """The keyring module, set up to use Windows Credential Manager / macOS Keychain directly."""
     global _keyring
     if _keyring is None:
         import keyring
         if sys.platform.startswith("win"):
             from keyring.backends import Windows
             keyring.set_keyring(Windows.WinVaultKeyring())
+        elif sys.platform == "darwin":
+            from keyring.backends import macOS
+            keyring.set_keyring(macOS.Keyring())
         _keyring = keyring
     return _keyring
 
@@ -53,7 +56,16 @@ def delete_password(ip, user):
 
 
 def notify(title, message):
-    """Show a Windows notification (system tray balloon / toast). Non-blocking."""
+    """Show a Windows / macOS notification. Non-blocking."""
+    if sys.platform == "darwin":
+        esc = lambda t: t.replace("\\", "\\\\").replace('"', '\\"')
+        try:
+            subprocess.Popen(["osascript", "-e", f'display notification "{esc(message)}" '
+                                                  f'with title "{esc(title)}"'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        return
     if not sys.platform.startswith("win"):
         return
     q = lambda t: t.replace("'", "''")  # PowerShell single-quote escaping

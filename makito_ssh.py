@@ -193,6 +193,9 @@ def ping(host, timeout_ms=1000):
     if sys.platform.startswith("win"):
         cmd = ["ping", "-n", "1", "-w", str(timeout_ms), host]
         flags = 0x08000000  # CREATE_NO_WINDOW - no console flash
+    elif sys.platform == "darwin":
+        cmd = ["ping", "-c", "1", "-W", str(timeout_ms), host]  # macOS: -W is milliseconds
+        flags = 0
     else:
         cmd = ["ping", "-c", "1", "-W", str(max(1, timeout_ms // 1000)), host]
         flags = 0
@@ -213,6 +216,9 @@ def ping_stats(host, count=4, timeout_ms=1000):
     if sys.platform.startswith("win"):
         cmd = ["ping", "-n", str(count), "-w", str(timeout_ms), host]
         flags = 0x08000000  # CREATE_NO_WINDOW
+    elif sys.platform == "darwin":
+        cmd = ["ping", "-c", str(count), "-W", str(timeout_ms), host]  # -W in milliseconds
+        flags = 0
     else:
         cmd = ["ping", "-c", str(count), "-W", str(max(1, timeout_ms // 1000)), host]
         flags = 0
