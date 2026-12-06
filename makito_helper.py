@@ -15,8 +15,10 @@ import webbrowser
 import customtkinter as ctk
 from PIL import Image
 
+import silicense_ctk
 import ui_widgets as uw
 import win_extras
+from silicense import LicenseManager
 from version import __version__
 from makito_ssh import (HostKeyChanged, HostKeyStore, MakitoError, MakitoSession,
                         cert_info, describe_cert, device_info_lines, ping_stats, is_ip, port_open, resolve_ip, reverse_dns,
@@ -26,6 +28,13 @@ from makito_ssh import (HostKeyChanged, HostKeyStore, MakitoError, MakitoSession
 APP_NAME = "Makito Helper"
 APP_TITLE = f"{APP_NAME} v{__version__}"
 messagebox = uw.Dialogs(APP_NAME)   # dark, themed replacements for tkinter.messagebox
+
+# ---- Registration (codes come from streamingidiot.com > SI Licenses) ---------
+# 30-day trial, then a registration code tied to the user's email is required.
+LIC = LicenseManager("makito-helper", "/vIubaSf4s5Ub2XtUTgae/lWdjx2ADPvCinX6z5yCRg=", vendor="StreamingIdiot",
+                     server_url="https://streamingidiot.com/",
+                     buy_url="https://streamingidiot.com/register-your-software/", buy_label="Registration page",
+                     trial_days=30, tiers={1: "Standard", 2: "Pro"})
 MAX_RECENT = 10
 
 DEFAULT_CONFIG = {
@@ -173,6 +182,7 @@ elif sys.platform.startswith("win"):
 else:
     FONT, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 uw.THEME = THEME
+silicense_ctk.WINDOW_HOOK = uw.style_window
 
 
 class ErrText(str):
@@ -447,6 +457,11 @@ class App:
                                          image=uw.icon("power-off", "white", 14),
                                          **self.secondary)
         self.all_off_btn.pack(side="right", padx=(8, 14))
+        self.reg_btn = ctk.CTkButton(bar, text="Register", width=100, height=26, font=(FONT, 12),
+                                     command=self.on_register, **self.secondary)
+        self.reg_btn.pack(side="right", padx=(8, 0))
+        uw.Tooltip(self.reg_btn, lambda e=None: LIC.status().message)
+        self.refresh_register()
         ctk.CTkOptionMenu(bar, values=list(AUTO_OFF_CHOICES), variable=self.auto_off,
                           width=92, height=26, corner_radius=3, font=(FONT, 12),
                           fg_color=T["input"], button_color=T["border"],
@@ -458,6 +473,20 @@ class App:
                      font=(FONT, 12)).pack(side="right", padx=(14, 6))
         self.active_lbl = ctk.CTkLabel(bar, text="", text_color=T["muted"], font=(FONT, 12))
         self.active_lbl.pack(side="right")
+
+    def refresh_register(self):
+        st = LIC.status()
+        if st.licensed:
+            self.reg_btn.configure(text="Registered", width=100)
+        elif st.allowed:
+            days = f"{st.days_left} day{'s' if st.days_left != 1 else ''}"
+            self.reg_btn.configure(text=f"Trial · {days}  —  Register", width=190)
+        else:
+            self.reg_btn.configure(text="Trial ended  —  Register", width=170)
+
+    def on_register(self):
+        silicense_ctk.LicenseDialog(LIC, APP_NAME, self.root, theme=THEME, messagebox=messagebox).show()
+        self.refresh_register()
 
     def setup_tree_style(self):
         """Dark ttk.Treeview: a native list that stays fast with thousands of rows."""
@@ -2732,7 +2761,12 @@ def main():
         pass
     ctk.set_appearance_mode("dark")
     root = ctk.CTk()
+    root.withdraw()
+    if silicense_ctk.enforce(LIC, APP_NAME, root, theme=THEME, messagebox=messagebox) is None:
+        root.destroy()
+        return
     App(root)
+    root.deiconify()
     root.mainloop()
 
 
