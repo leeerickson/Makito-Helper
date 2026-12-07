@@ -29,7 +29,25 @@ def resource_path(rel):
 
 
 # ---- window chrome ---------------------------------------------------------
-def dark_titlebar(window, caption="#0B1218"):
+def load_fonts():
+    """Make the bundled Inter fonts available to this process (Windows, private)."""
+    folder = resource_path(os.path.join("assets", "fonts"))
+    if not os.path.isdir(folder):
+        return False
+    files = [os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(".ttf")]
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            FR_PRIVATE = 0x10
+            for f in files:
+                ctypes.windll.gdi32.AddFontResourceExW(f, FR_PRIVATE, 0)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def dark_titlebar(window, caption="#23213d"):
     """Ask Windows to draw this window's title bar dark (and in our colour on Win 11)."""
     if not sys.platform.startswith("win"):
         return
@@ -101,8 +119,8 @@ def tk_icon(name, color="white", size=16):
 
 
 # ---- themed dialogs ----------------------------------------------------------
-KIND_ICON = {"info": ("info", "blue"), "warning": ("triangle-alert", "amber"),
-             "error": ("circle-x", "red"), "question": ("info", "blue"),
+KIND_ICON = {"info": ("info", "accent"), "warning": ("triangle-alert", "amber"),
+             "error": ("circle-x", "red"), "question": ("info", "accent"),
              "danger": ("triangle-alert", "red"), "success": ("circle-check", "green")}
 
 
@@ -149,7 +167,7 @@ class ThemedDialog:
             row.pack(anchor="w", pady=(6 if label == mono[0][0] else 0, 0))
             ctk.CTkLabel(row, text=label, font=(FONT, 12), text_color=T["text"], width=48,
                          anchor="w").pack(side="left")
-            ctk.CTkLabel(row, text=value, font=(MONO, 12), text_color="#B8C4D6").pack(side="left")
+            ctk.CTkLabel(row, text=value, font=(MONO, 12), text_color=T["body"]).pack(side="left")
         if message:
             ctk.CTkLabel(txt, text=message, font=(FONT, 12),
                          text_color=T["muted"] if (title or mono) else T["text"],
@@ -169,12 +187,12 @@ class ThemedDialog:
         self.default_btn = None
         for text, value, style in reversed(list(buttons)):
             colors = {"primary": dict(fg_color=T["accent"], hover_color=T["accent_hover"],
-                                      text_color="#FFFFFF", border_width=0),
-                      "danger": dict(fg_color=T["error"], hover_color="#C53030",
+                                      text_color=T["accent_text"], border_width=0),
+                      "danger": dict(fg_color=T["error"], hover_color="#e0485a",
                                      text_color="#FFFFFF", border_width=0)}.get(
-                style, dict(fg_color="transparent", hover_color=T["card"], border_width=1,
-                            border_color=T["border"], text_color=T["text"]))
-            b = ctk.CTkButton(bar, text=text, height=32, corner_radius=3, font=(FONT, 12,
+                style, dict(fg_color=T["control"], hover_color="#38345c", border_width=1,
+                            border_color=T["bezel"], text_color=T["text"]))
+            b = ctk.CTkButton(bar, text=text, height=32, corner_radius=6, font=(FONT, 12,
                               "bold" if style in ("primary", "danger") else "normal"),
                               command=lambda v=value: self.close(v), **colors)
             b.pack(side="right", padx=(8, 0))
@@ -291,7 +309,7 @@ class Tooltip:
         tw.wm_overrideredirect(True)
         tw.attributes("-topmost", True)
         tw.configure(bg=T["border"])
-        tk.Label(tw, text=text, justify="left", bg="#1f2d38", fg=T["text"],
+        tk.Label(tw, text=text, justify="left", bg=T["lavender"], fg=T["text"],
                  font=(FONT, 9), padx=9, pady=6, wraplength=280).pack(padx=1, pady=1)
         tw.wm_geometry(f"+{x}+{y}")
 
@@ -318,10 +336,10 @@ class Toast:
         self.hide()
         accent = {"success": T["ok"], "info": T["accent"], "warning": T["busy"],
                   "error": T["error"]}.get(kind, T["ok"])
-        f = self.frame = ctk.CTkFrame(self.root, fg_color=T["card"], corner_radius=6,
-                                      border_width=1, border_color=T["border"])
+        f = self.frame = ctk.CTkFrame(self.root, fg_color=T["control"], corner_radius=10,
+                                      border_width=1, border_color=T["bezel"])
         tk.Frame(f, bg=accent, width=3).pack(side="left", fill="y")
-        ic = {"success": ("circle-check", "green"), "info": ("info", "blue"),
+        ic = {"success": ("circle-check", "green"), "info": ("info", "accent"),
               "warning": ("triangle-alert", "amber"), "error": ("circle-x", "red")}[kind]
         img = icon(*ic, 18)
         if img:

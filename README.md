@@ -1,8 +1,16 @@
-# Makito Helper
+# SI Makito Helper
+
+*By Streaming Idiot - part of the SI tool family.*
 
 A small Windows app that turns on the web interface of a Haivision Makito, opens it, and turns it off again when you're done.
 
 ![Makito Helper window](release/screenshot.png)
+
+## Look and feel
+
+The app follows the **Streaming Idiot style guide** (SI plugin family): the purple-navy plugin ground, near-black glass display panels in a bevelled frame, the SI header lockup (speed dashes, app icon, **SI** + **MAKITO HELPER** in the accent, *by Streaming Idiot*), and **Inter** for all text. Makito Helper's accent is golden yellow (`#ffd23f`), chosen to sit clear of the other SI accents; its one loud moment is the peach-to-gold **ENABLE HTTP & OPEN** action pill. Status colours: green = on, cyan = switching, red = problem. All colours are in `THEME` at the top of `makito_helper.py`.
+
+Bundled assets: Inter (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
 
 ## How it works
 

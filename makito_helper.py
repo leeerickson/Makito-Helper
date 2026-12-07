@@ -24,7 +24,7 @@ from makito_ssh import (HostKeyChanged, HostKeyStore, MakitoError, MakitoSession
                         wait_for_port_closed)
 
 APP_NAME = "Makito Helper"
-APP_TITLE = f"{APP_NAME} v{__version__}"
+APP_TITLE = f"SI {APP_NAME} v{__version__}"
 messagebox = uw.Dialogs(APP_NAME)   # dark, themed replacements for tkinter.messagebox
 MAX_RECENT = 10
 
@@ -150,21 +150,31 @@ def save_config(cfg):
 # ---- Colors -------------------------------------------------------------
 # Change these to match your brand. Every color in the window comes from here.
 THEME = {
-    # Sampled from haivision.com
-    "bg": "#0B1218",          # window background (site hero)
-    "header": "#101920",      # top bar (site nav)
-    "card": "#16222C",        # panel behind the inputs
-    "input": "#0B1218",       # input box fill
-    "border": "#2C3A46",      # input/outline borders
-    "divider": "#4D585A",     # thin line under the header (site nav divider)
-    "text": "#FFFFFF",        # main text
-    "muted": "#8FA0AD",       # labels, hints
-    "accent": "#00A2E0",      # primary button / logo blue
-    "accent_hover": "#0087BC",
-    "ok": "#22C55E",          # status dot: HTTP on
-    "busy": "#F59E0B",        # status dot: working
-    "error": "#EF4444",       # status dot: error
-    "idle": "#64748B",        # status dot: idle
+    # Streaming Idiot plugin family (style guide v1, Dec 2026)
+    "bg": "#23213d",          # plugin-ground: window background
+    "header": "#1c1a33",      # header band (ground, a touch deeper)
+    "display": "#16152a",     # plugin-display: inside the glass display panels
+    "bezel": "#4a4672",       # plugin-bezel: display frame, dropdown borders
+    "control": "#2b2848",     # plugin-control: buttons, inputs, toggle tracks
+    "card": "#2b2848",        # raised panels (same as control)
+    "input": "#16152a",       # input fill
+    "border": "#4a4672",      # input / outline borders (bezel)
+    "divider": "#3b3f60",     # navy-700 hairlines
+    "lavender": "#4a4572",    # open dropdown / menu panel
+    "current": "#3d6680",     # teal-blue "current item" fill (preset menu)
+    "text": "#FFFFFF",        # plugin-label
+    "muted": "#a9a5c4",       # plugin-value: readouts, labels
+    "body": "#d4d1e6",        # ink-body: running text (log)
+    "faint": "#6e6a8f",       # disabled text, hints
+    "accent": "#ffd23f",      # accent-makito: this tool's one signal (golden yellow)
+    "accent_hover": "#f0bf1f",
+    "accent_text": "#14183c", # navy text on the accent / pill
+    "pill": "#f8b97a",        # gradient-action-pill (peach -> gold), the one loud moment
+    "pill_hover": "#f3a964",
+    "ok": "#5ee08a",          # status: HTTP on
+    "busy": "#6fe3ff",        # status: switching (knob-ring cyan)
+    "error": "#ff5c6c",       # status: problem
+    "idle": "#6b6890",        # status: idle
 }
 if sys.platform == "darwin":
     FONT, MONO = "Helvetica Neue", "Menlo"
@@ -172,6 +182,12 @@ elif sys.platform.startswith("win"):
     FONT, MONO = "Segoe UI", "Consolas"
 else:
     FONT, MONO = "DejaVu Sans", "DejaVu Sans Mono"
+FONT_SEMI = FONT_XB = FONT   # Inter SemiBold / ExtraBold once the bundled fonts load
+
+
+def xb(size):
+    """Heavy heading font: Inter ExtraBold, or the regular face in bold as a fallback."""
+    return (FONT_XB, size) if FONT_XB != FONT else (FONT, size, "bold")
 uw.THEME = THEME
 
 
@@ -207,7 +223,7 @@ class GroupEditor:
             frm, values=sorted(app.cfg["groups"]), variable=self.name, height=36,
             corner_radius=3, border_width=1, fg_color=T["input"], border_color=T["border"],
             button_color=T["border"], button_hover_color=T["accent"],
-            dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
+            dropdown_fg_color=T["lavender"], dropdown_hover_color=T["current"],
             dropdown_text_color=T["text"], text_color=T["text"], font=(FONT, 14),
             command=lambda _: self.load())
         self.name_box.pack(fill="x", pady=(2, 10))
@@ -375,12 +391,12 @@ class App:
         self.show_pw = tk.BooleanVar()
         self.auto_off = tk.StringVar(value=self.cfg["auto_off"])
         self.status = tk.StringVar(value="Ready.")
-        self.secondary = dict(corner_radius=2, fg_color="transparent", border_width=1,
-                              border_color=T["border"], hover_color=T["card"],
-                              text_color=T["text"], text_color_disabled="#5B6873")
-        self.primary = dict(corner_radius=2, fg_color=T["accent"],
-                            hover_color=T["accent_hover"], text_color="#FFFFFF",
-                            text_color_disabled="#D9D9D9")
+        self.secondary = dict(corner_radius=6, fg_color=T["control"], border_width=1,
+                              border_color=T["bezel"], hover_color="#38345c",
+                              text_color=T["text"], text_color_disabled=THEME["faint"])
+        self.primary = dict(corner_radius=6, fg_color=T["accent"],
+                            hover_color=T["accent_hover"], text_color=T["accent_text"],
+                            text_color_disabled="#5a5470")
 
         self.setup_tree_style()
         self.build_header()
@@ -390,7 +406,7 @@ class App:
         body.columnconfigure(2, weight=1)
         body.rowconfigure(0, weight=1)
         self.build_sidebar(body)
-        tk.Frame(body, bg="#1d2a35", width=1).grid(row=0, column=1, sticky="ns")
+        tk.Frame(body, bg=THEME["display"], width=1).grid(row=0, column=1, sticky="ns")
         self.build_detail(body)
 
         self.logfile = win_extras.LogFile(data_dir())
@@ -408,24 +424,34 @@ class App:
 
     # ---- building the window -------------------------------------------
     def build_header(self):
+        """SI plugin lockup: speed dashes, app icon, SI + NAME in the accent, version, byline."""
         T, root = THEME, self.root
-        header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=62)
+        header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=70)
         header.pack(fill="x")
         header.pack_propagate(False)
+        dash = tk.Canvas(header, width=34, height=40, bg=T["header"], highlightthickness=0)
+        dash.pack(side="left", padx=(16, 0))
+        for y, x0, w, c in ((12, 10, 20, T["accent"]), (20, 2, 26, "#f8b97a"), (28, 12, 18, T["accent"])):
+            dash.create_line(x0, y, x0 + w, y, fill=c, width=4, capstyle="round")
         try:
-            logo = Image.open(resource_path(os.path.join("assets", "haivision_logo.png")))
-            h = 22
-            self.logo_img = ctk.CTkImage(logo, size=(round(logo.width * h / logo.height), h))
-            ctk.CTkLabel(header, image=self.logo_img, text="").pack(side="left", padx=(20, 16))
-            tk.Frame(header, bg=T["divider"], width=1).pack(side="left", fill="y", pady=16)
+            img = Image.open(resource_path(os.path.join("assets", "app_icon.png")))
+            self.logo_img = ctk.CTkImage(img, size=(44, 44))
+            ctk.CTkLabel(header, image=self.logo_img, text="").pack(side="left", padx=(4, 12))
         except Exception:
-            pass  # logo missing - header still works without it
-        htxt = ctk.CTkFrame(header, fg_color="transparent")
-        htxt.pack(side="left", padx=16)
-        ctk.CTkLabel(htxt, text="MAKITO HELPER", text_color=T["text"],
-                     font=(FONT, 15, "bold"), height=20).pack(anchor="w")
-        ctk.CTkLabel(htxt, text=f"Enable the Makito web interface over SSH   \xb7   v{__version__}",
-                     text_color=T["muted"], font=(FONT, 11), height=16).pack(anchor="w")
+            pass  # icon missing - lockup still works without it
+        lock = ctk.CTkFrame(header, fg_color="transparent")
+        lock.pack(side="left", pady=(10, 8))
+        line = ctk.CTkFrame(lock, fg_color="transparent")
+        line.pack(anchor="w")
+        ctk.CTkLabel(line, text="SI", font=xb(22), text_color=T["text"], height=26).pack(side="left")
+        ctk.CTkLabel(line, text=" MAKITO HELPER", font=xb(22), text_color=T["accent"],
+                     height=26).pack(side="left")
+        ctk.CTkLabel(line, text=f" v{__version__}", font=(FONT_SEMI, 10), text_color=T["muted"],
+                     height=26, anchor="n").pack(side="left", anchor="n", pady=(2, 0))
+        ctk.CTkLabel(lock, text="B Y   S T R E A M I N G   I D I O T", font=(FONT, 8, "bold"),
+                     text_color=T["muted"], height=12).pack(anchor="w")
+        ctk.CTkLabel(header, text="Makito web UI on when you need it, off when you don't.",
+                     font=(FONT, 11), text_color=T["faint"]).pack(side="right", padx=20)
         ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0).pack(fill="x")
 
     def build_statusbar(self):
@@ -439,7 +465,7 @@ class App:
                                        font=(FONT, 12), anchor="w")
         self.status_lbl.pack(side="left")
         self.progress = ctk.CTkProgressBar(bar, width=160, height=6, corner_radius=3,
-                                           fg_color="#1d2a35", progress_color=T["accent"])
+                                           fg_color=THEME["display"], progress_color=T["accent"])
         self.progress.set(0)
         tk.Frame(bar, bg=T["header"]).pack(side="left", fill="x", expand=True)
         self.all_off_btn = ctk.CTkButton(bar, text="Disable All", width=100, height=26,
@@ -451,7 +477,7 @@ class App:
                           width=92, height=26, corner_radius=3, font=(FONT, 12),
                           fg_color=T["input"], button_color=T["border"],
                           button_hover_color=T["accent"], text_color=T["text"],
-                          dropdown_fg_color=T["card"], dropdown_hover_color=T["border"],
+                          dropdown_fg_color=T["lavender"], dropdown_hover_color=T["current"],
                           dropdown_text_color=T["text"],
                           command=lambda _: self.on_options_changed()).pack(side="right")
         ctk.CTkLabel(bar, text="Auto-off", text_color=T["muted"],
@@ -465,15 +491,16 @@ class App:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         font = tkfont.Font(family=FONT, size=10)
+        style.configure("Makito.Treeview", font=(FONT, 10))
         self.row_h = font.metrics("linespace") + 12
-        style.configure("Makito.Treeview", background=T["bg"], fieldbackground=T["bg"],
+        style.configure("Makito.Treeview", background=T["display"], fieldbackground=T["display"],
                         foreground=T["text"], rowheight=self.row_h, borderwidth=0,
                         relief="flat", font=(FONT, 10))
-        style.map("Makito.Treeview", background=[("selected", "#163447")],
+        style.map("Makito.Treeview", background=[("selected", THEME["current"])],
                   foreground=[("selected", T["text"])])
-        style.configure("Makito.Treeview.Heading", background=T["bg"], foreground=T["muted"],
+        style.configure("Makito.Treeview.Heading", background=T["display"], foreground=T["muted"],
                         relief="flat", borderwidth=0, font=(FONT, 9, "bold"))
-        style.map("Makito.Treeview.Heading", background=[("active", T["card"])])
+        style.map("Makito.Treeview.Heading", background=[("active", T["control"])])
         style.layout("Makito.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         self.dot_imgs = {}
         for key in ("ok", "busy", "error", "idle"):
@@ -490,8 +517,19 @@ class App:
                     img.put(color, (x, y))
         return img
 
+    def display_panel(self, parent):
+        """Bevelled frame around near-black glass (the plugins' display panel)."""
+        outer = ctk.CTkFrame(parent, fg_color=THEME["display"], corner_radius=10, border_width=2,
+                             border_color=THEME["bezel"])
+        inner = ctk.CTkFrame(outer, fg_color=THEME["display"], corner_radius=0)
+        inner.pack(fill="both", expand=True, padx=6, pady=6)
+        outer.inner = inner
+        outer.pack_inner = True
+        return outer
+
     def make_tree(self, parent, columns, headings, widths, height=None, select="browse",
                   show="tree headings"):
+        parent = getattr(parent, "inner", parent)
         tree = ttk.Treeview(parent, columns=columns, show=show,
                             style="Makito.Treeview", selectmode=select,
                             height=height or 10)
@@ -499,7 +537,8 @@ class App:
             tree.heading(col, text=text, anchor="w")
             tree.column(col, width=width, minwidth=30, stretch=(col == "#0"), anchor="w")
         bar = ctk.CTkScrollbar(parent, command=tree.yview, width=12, height=40,
-                               button_color=THEME["border"], button_hover_color=THEME["muted"])
+                               fg_color=THEME["display"], button_color=THEME["bezel"],
+                               button_hover_color=THEME["muted"])
         tree.configure(yscrollcommand=bar.set)
         return tree, bar
 
@@ -514,7 +553,7 @@ class App:
         sbox.pack(fill="x", padx=14, pady=(14, 8))
         ctk.CTkLabel(sbox, text="", image=uw.icon("search", "muted", 15), width=20).pack(
             side="left", padx=(8, 0))
-        ctk.CTkLabel(sbox, text="Ctrl+F", text_color="#5f6f7c", font=(FONT, 11)).pack(
+        ctk.CTkLabel(sbox, text="Ctrl+F", text_color=THEME["faint"], font=(FONT, 11)).pack(
             side="right", padx=(0, 10))
         se = self.search_entry = ctk.CTkEntry(sbox, height=30, corner_radius=0,
                           border_width=0, fg_color=T["input"],
@@ -527,9 +566,9 @@ class App:
         self.filter_btn = ctk.CTkSegmentedButton(
             side, values=["All", "Encoders", "Decoders"], variable=self.filter,
             command=lambda _: self.refresh_sidebar(now=True), height=28, font=(FONT, 12),
-            fg_color=T["bg"], selected_color=T["card"], selected_hover_color=T["card"],
-            unselected_color=T["bg"], unselected_hover_color=T["card"],
-            text_color=T["text"], corner_radius=3)
+            fg_color=T["control"], selected_color=T["bezel"], selected_hover_color=T["bezel"],
+            unselected_color=T["control"], unselected_hover_color="#38345c",
+            text_color=T["text"], corner_radius=8)
         self.filter_btn.pack(fill="x", padx=14)
 
         bottom = ctk.CTkFrame(side, fg_color="transparent")
@@ -561,10 +600,10 @@ class App:
                      anchor="w").pack(side="left")
         self.newgroup_btn = ctk.CTkButton(ghead, text="New group\u2026", width=110, height=22,
                       fg_color="transparent", hover_color=T["card"], text_color=T["accent"],
-                      image=uw.icon("plus", "blue", 13), font=(FONT, 12),
+                      image=uw.icon("plus", "accent", 13), font=(FONT, 12),
                       command=lambda: self.open_group_editor(new=True))
         self.newgroup_btn.pack(side="right")
-        gf = ctk.CTkFrame(gbox, fg_color="transparent")
+        gf = self.display_panel(gbox)
         gf.pack(fill="x")
         self.group_tree, gbar = self.make_tree(gf, ("count",), ("", ""), (230, 110), height=4,
                                                show="tree")
@@ -573,9 +612,9 @@ class App:
         self.group_tree.bind("<<TreeviewSelect>>", self.on_group_pick)
 
         # Selection bar (shown when several devices are selected)
-        self.selbar = ctk.CTkFrame(side, fg_color="#0e2a3a", corner_radius=4, border_width=1,
+        self.selbar = ctk.CTkFrame(side, fg_color=THEME["control"], corner_radius=8, border_width=1,
                                    border_color=T["accent"], height=36)
-        ctk.CTkLabel(self.selbar, text="", image=uw.icon("check", "blue", 15), width=18).pack(
+        ctk.CTkLabel(self.selbar, text="", image=uw.icon("check", "accent", 15), width=18).pack(
             side="left", padx=(8, 2))
         self.sel_lbl = ctk.CTkLabel(self.selbar, text="", font=(FONT, 12, "bold"),
                                     text_color=T["text"])
@@ -594,7 +633,7 @@ class App:
                                          if k != "corner_radius"})
         self.sel_off.pack(side="right", padx=4, pady=5)
         self.sel_on = ctk.CTkButton(self.selbar, text="Enable", width=76,
-                                    image=uw.icon("power", "white", 13),
+                                    image=uw.icon("power", "navy", 13),
                                     command=self.enable_selected, **small, **{
                                         k: v for k, v in self.primary.items()
                                         if k != "corner_radius"})
@@ -606,7 +645,7 @@ class App:
         self.dev_count = ctk.CTkLabel(dhead, text="DEVICES", font=(FONT, 10, "bold"),
                                       text_color=T["muted"], anchor="w")
         self.dev_count.pack(side="left")
-        df = ctk.CTkFrame(side, fg_color="transparent")
+        df = self.display_panel(side)
         df.pack(fill="both", expand=True, padx=(14, 14))
         self.dev_tree, dbar = self.make_tree(
             df, ("ip", "type", "fw", "cert", "state"),
@@ -621,7 +660,8 @@ class App:
         self.dev_tree.pack(side="left", fill="both", expand=True)
         dbar.pack(side="right", fill="y")
         self.dev_tree.bind("<<TreeviewSelect>>", self.on_device_pick)
-        self.dev_empty = ctk.CTkLabel(df, text="", text_color=T["muted"], font=(FONT, 12))
+        self.dev_empty = ctk.CTkLabel(df.inner, text="", text_color=T["muted"], font=(FONT, 12),
+                                      fg_color=T["display"])
 
     def build_detail(self, body):
         T = THEME
@@ -633,7 +673,7 @@ class App:
         top = ctk.CTkFrame(dv, fg_color="transparent")
         top.pack(fill="x")
         top.columnconfigure(0, weight=1)
-        self.d_title = ctk.CTkLabel(top, text="", font=(FONT, 20, "bold"),
+        self.d_title = ctk.CTkLabel(top, text="", font=xb(20),
                                     text_color=T["text"], anchor="w")
         self.d_title.grid(row=0, column=0, sticky="w")
         self.d_sub = ctk.CTkLabel(top, text="", font=(FONT, 12), text_color=T["muted"],
@@ -644,9 +684,11 @@ class App:
         self.d_pill.grid(row=0, column=1, rowspan=2, sticky="e")
         acts = ctk.CTkFrame(dv, fg_color="transparent")
         acts.pack(fill="x", pady=(14, 0))
-        self.b_primary = ctk.CTkButton(acts, text="", height=36, width=200,
-                                       font=(FONT, 13, "bold"), command=self.on_primary,
-                                       image=uw.icon("power", "white", 16), **self.primary)
+        self.b_primary = ctk.CTkButton(acts, text="", height=38, width=230, corner_radius=19,
+                                       font=xb(12), command=self.on_primary,
+                                       fg_color=T["pill"], hover_color=T["pill_hover"],
+                                       text_color=T["accent_text"], text_color_disabled="#7a6a5a",
+                                       image=uw.icon("power", "navy", 16))
         self.b_primary.pack(side="left")
         self.b_disable = ctk.CTkButton(acts, text="Disable HTTP", height=36, width=130,
                                        font=(FONT, 13), command=self.on_disable,
@@ -675,7 +717,7 @@ class App:
 
         # -- group view --
         gv = self.group_view = ctk.CTkFrame(self.detail, fg_color="transparent")
-        self.g_title = ctk.CTkLabel(gv, text="", font=(FONT, 20, "bold"), text_color=T["text"],
+        self.g_title = ctk.CTkLabel(gv, text="", font=xb(20), text_color=T["text"],
                                     anchor="w")
         self.g_title.pack(anchor="w")
         self.g_sub = ctk.CTkLabel(gv, text="", font=(FONT, 12), text_color=T["muted"], anchor="w")
@@ -683,7 +725,7 @@ class App:
         gacts = ctk.CTkFrame(gv, fg_color="transparent")
         gacts.pack(fill="x", pady=(14, 12))
         ctk.CTkButton(gacts, text="Enable Group", height=36, width=150, font=(FONT, 13, "bold"),
-                      image=uw.icon("power", "white", 16),
+                      image=uw.icon("power", "navy", 16),
                       command=self.on_enable_group, **self.primary).pack(side="left")
         ctk.CTkButton(gacts, text="Disable Group", height=36, width=140, font=(FONT, 13),
                       image=uw.icon("power-off", "white", 16),
@@ -694,7 +736,7 @@ class App:
         self.g_edit.pack(side="left")
         ctk.CTkLabel(gv, text="Double-click a device to open it.", text_color=T["muted"],
                      font=(FONT, 11), anchor="w").pack(anchor="w", pady=(0, 4))
-        gm = ctk.CTkFrame(gv, fg_color="transparent")
+        gm = self.display_panel(gv)
         gm.pack(fill="both", expand=True)
         self.g_members, gmbar = self.make_tree(gm, ("ip", "type", "state"),
                                                ("Device", "IP", "Type", "State"),
@@ -706,7 +748,8 @@ class App:
 
     def card(self, parent, title):
         T = THEME
-        c = ctk.CTkFrame(parent, fg_color=T["card"], corner_radius=6)
+        c = ctk.CTkFrame(parent, fg_color=T["display"], corner_radius=10, border_width=2,
+                         border_color=T["bezel"])
         ctk.CTkLabel(c, text=title, font=(FONT, 10, "bold"), text_color=T["muted"],
                      anchor="w").pack(anchor="w", padx=14, pady=(10, 4))
         body = ctk.CTkFrame(c, fg_color="transparent")
@@ -725,7 +768,8 @@ class App:
 
     def build_login(self):
         T = THEME
-        f = ctk.CTkFrame(self.tab_area, fg_color=T["card"], corner_radius=6)
+        f = ctk.CTkFrame(self.tab_area, fg_color=T["control"], corner_radius=10, border_width=1,
+                         border_color=T["bezel"])
         f.columnconfigure((0, 1), weight=1, uniform="lg")
 
         def label(text, row, col, colspan=1):
@@ -757,15 +801,15 @@ class App:
         self.pw_entry.bind("<Return>", lambda e: self.on_open())
         opts = ctk.CTkFrame(f, fg_color="transparent")
         opts.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 14))
-        cb = dict(font=(FONT, 12), text_color=T["muted"], checkbox_width=18,
-                  checkbox_height=18, corner_radius=3, border_width=1,
-                  border_color=T["border"], fg_color=T["accent"], hover_color=T["accent_hover"])
-        ctk.CTkCheckBox(opts, text="Show password", variable=self.show_pw,
-                        command=lambda: self.pw_entry.configure(
-                            show="" if self.show_pw.get() else "\u2022"), **cb).pack(side="left")
-        ctk.CTkCheckBox(opts, text="Remember password",
-                        variable=self.remember_pw, command=self.on_remember_pw_changed,
-                        **cb).pack(side="left", padx=(18, 0))
+        sw = dict(font=(FONT, 12), text_color=T["text"], fg_color=T["display"],
+                  progress_color=T["accent"], button_color="#d9d6ea", button_hover_color="#ffffff",
+                  switch_width=38, switch_height=20)
+        ctk.CTkSwitch(opts, text="Show password", variable=self.show_pw, onvalue=True, offvalue=False,
+                      command=lambda: self.pw_entry.configure(
+                          show="" if self.show_pw.get() else "\u2022"), **sw).pack(side="left")
+        ctk.CTkSwitch(opts, text="Remember password", variable=self.remember_pw, onvalue=True,
+                      offvalue=False, command=self.on_remember_pw_changed,
+                      **sw).pack(side="left", padx=(18, 0))
         self.remove_btn = ctk.CTkButton(opts, text="Remove from list", width=140, height=28,
                                         font=(FONT, 12), command=self.on_remove_ip,
                                         image=uw.icon("trash-2", "red", 14), **self.secondary)
@@ -778,17 +822,17 @@ class App:
         top = ctk.CTkFrame(f, fg_color="transparent")
         top.pack(fill="x", pady=(0, 6))
         self.log_all = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(top, text="Show all devices", variable=self.log_all,
-                        command=self.render_log, font=(FONT, 12), text_color=T["muted"],
-                        checkbox_width=18, checkbox_height=18, corner_radius=3, border_width=1,
-                        border_color=T["border"], fg_color=T["accent"],
-                        hover_color=T["accent_hover"]).pack(side="left")
+        ctk.CTkSwitch(top, text="Show all devices", variable=self.log_all, onvalue=True,
+                      offvalue=False, command=self.render_log, font=(FONT, 12),
+                      text_color=T["text"], fg_color=T["display"], progress_color=T["accent"],
+                      button_color="#d9d6ea", button_hover_color="#ffffff", switch_width=38,
+                      switch_height=20).pack(side="left")
         ctk.CTkButton(top, text="Open log folder", width=130, height=26, font=(FONT, 12),
                       image=uw.icon("folder-open", "white", 14),
                       command=self.open_log_folder, **self.secondary).pack(side="right")
-        self.log_box = ctk.CTkTextbox(f, corner_radius=4, border_width=1,
-                                      border_color=T["border"], fg_color=T["header"],
-                                      text_color="#B8C4D6", font=(MONO, 12), state="disabled",
+        self.log_box = ctk.CTkTextbox(f, corner_radius=10, border_width=2,
+                                      border_color=T["bezel"], fg_color=T["display"],
+                                      text_color=THEME["body"], font=(MONO, 12), state="disabled",
                                       wrap="word")
         self.log_box.pack(fill="both", expand=True)
         return f
@@ -1125,9 +1169,9 @@ class App:
 
     def build_context_menu(self):
         T = THEME
-        opts = dict(tearoff=0, bg=T["card"], fg=T["text"], activebackground="#1f3040",
+        opts = dict(tearoff=0, bg=T["lavender"], fg=T["text"], activebackground=THEME["current"],
                     activeforeground=T["text"], bd=1, relief="flat", font=(FONT, 10),
-                    disabledforeground="#5B6873")
+                    disabledforeground=THEME["faint"])
         self.ctx = tk.Menu(self.root, **opts)
         self.ctx_groups = tk.Menu(self.ctx, **opts)
         self.ctx_opts = opts
@@ -1403,9 +1447,9 @@ class App:
         tab_icons = {"Overview": "server", "Login": "key-round", "Log": "activity"}
         for n, b in self.tab_btns.items():
             on = n == name
-            b.configure(text_color=T["text"] if on else T["muted"],
-                        image=uw.icon(tab_icons[n], "white" if on else "muted", 14),
-                        border_width=0, fg_color=T["card"] if on else "transparent")
+            b.configure(text_color=T["accent"] if on else T["muted"],
+                        image=uw.icon(tab_icons[n], "accent" if on else "muted", 14),
+                        border_width=0, fg_color=T["control"] if on else "transparent")
         if name == "Log":
             self.render_log()
 
@@ -1649,8 +1693,8 @@ class App:
             self.d_sub.configure(text="Type its IP address or DNS name, the login, and click "
                                       "Enable HTTP & Open.")
             self.d_pill.configure(text="", fg_color="transparent")
-            self.b_primary.configure(text="Enable HTTP & Open", state="normal",
-                                     image=uw.icon("power", "white", 16))
+            self.b_primary.configure(text="ENABLE HTTP & OPEN", state="normal",
+                                     image=uw.icon("power", "navy", 16))
             self.b_disable.configure(state="normal")
             return
         ip = self.sel_ip()
@@ -1669,23 +1713,23 @@ class App:
                 left = f"  \xb7  auto-off {n // 60}:{n % 60:02d}"
             bad = d.get("error")
             self.d_pill.configure(text=f"  \u25cf  HTTP ON{left}  ",
-                                  fg_color="#3a1a1a" if bad else "#123524",
-                                  text_color=T["error"] if bad else "#4ade80")
-            self.b_primary.configure(text="Open Web Page", state="normal",
-                                     image=uw.icon("globe", "white", 16))
+                                  fg_color="#45202c" if bad else "#1f3b33",
+                                  text_color=T["error"] if bad else T["ok"])
+            self.b_primary.configure(text="OPEN WEB PAGE", state="normal",
+                                     image=uw.icon("globe", "navy", 16))
             self.b_disable.configure(state="normal")
         elif state in ("starting", "stopping", "queued"):
             word = {"starting": "Turning on\u2026", "stopping": "Turning off\u2026",
                     "queued": "Queued\u2026"}[state]
-            self.d_pill.configure(text=f"  \u25cf  {word}  ", fg_color="#3b2a0b",
+            self.d_pill.configure(text=f"  \u25cf  {word}  ", fg_color="#1d3a4a",
                                   text_color=T["busy"])
-            self.b_primary.configure(text=word, state="disabled")
+            self.b_primary.configure(text=word.upper(), state="disabled")
             self.b_disable.configure(state="disabled")
         else:
             self.d_pill.configure(text="  \u25cb  Not enabled  ", fg_color=T["card"],
                                   text_color=T["muted"])
-            self.b_primary.configure(text="Enable HTTP & Open", state="normal",
-                                     image=uw.icon("power", "white", 16))
+            self.b_primary.configure(text="ENABLE HTTP & OPEN", state="normal",
+                                     image=uw.icon("power", "navy", 16))
             self.b_disable.configure(state="normal")
 
     def on_primary(self):
@@ -2693,6 +2737,8 @@ def selftest(report_path):
     try:
         ctk.set_appearance_mode("dark")
         root = ctk.CTk()
+        use_bundled_fonts(root)
+        report["font"] = FONT
         app = App(root)
 
         def finish():
@@ -2721,7 +2767,19 @@ def selftest(report_path):
     sys.exit(0 if report["ok"] else 1)
 
 
+def use_bundled_fonts(root):
+    """Switch the UI to the bundled Inter (Streaming Idiot plugin type) when it loaded."""
+    global FONT, FONT_SEMI, FONT_XB
+    fams = set(tkfont.families(root))
+    if "Inter" in fams:
+        FONT = "Inter"
+        FONT_SEMI = "Inter SemiBold" if "Inter SemiBold" in fams else "Inter"
+        FONT_XB = "Inter ExtraBold" if "Inter ExtraBold" in fams else "Inter"
+        uw.FONT = FONT
+
+
 def main():
+    uw.load_fonts()   # before Tk starts, so Windows lists the private fonts
     if "--selftest" in sys.argv:
         i = sys.argv.index("--selftest")
         selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else "selftest.json")
@@ -2732,6 +2790,7 @@ def main():
         pass
     ctk.set_appearance_mode("dark")
     root = ctk.CTk()
+    use_bundled_fonts(root)
     App(root)
     root.mainloop()
 
