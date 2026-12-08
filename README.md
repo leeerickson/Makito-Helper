@@ -12,6 +12,10 @@ The app follows the **Streaming Idiot style guide** (SI plugin family): the purp
 
 Bundled assets: Inter (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
 
+## Startup
+
+Double-clicking the exe shows an *Opening...* card straight away (while Windows unpacks the one-file exe), then a splash in your theme with a progress bar and what is loading: settings, window, device list, log and saved host keys, the Windows password store, and your saved devices. The main window appears when it's ready.
+
 ## Themes
 
 Pick a theme from the **Theme** menu at the top right:

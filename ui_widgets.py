@@ -51,6 +51,11 @@ def dark_titlebar(window, caption=None):
     """Ask Windows to draw this window's title bar dark (and in our colour on Win 11)."""
     if not sys.platform.startswith("win"):
         return
+    if getattr(window, "_hold_titlebar", False):
+        # The main window is still hidden behind the startup splash: the withdraw /
+        # deiconify below would show it half-built, so try again once it's shown.
+        window.after(150, lambda: dark_titlebar(window, caption))
+        return
     try:
         import ctypes
         window.update_idletasks()
@@ -70,15 +75,22 @@ def dark_titlebar(window, caption=None):
         pass
 
 
+_app_icon_img = None
+
+
 def set_app_icon(window):
     """Window / taskbar icon (CustomTkinter would otherwise show its own)."""
     try:
         if sys.platform.startswith("win"):
             window.iconbitmap(resource_path(os.path.join("assets", "app_icon.ico")))
         else:
-            img = tk.PhotoImage(file=resource_path(os.path.join("assets", "app_icon.png")))
-            window.iconphoto(True, img)
-            window._app_icon_ref = img
+            # Load once and register as the default for every window: creating and
+            # registering a new image for each popup leaked ~300 KB per window.
+            global _app_icon_img
+            if _app_icon_img is None:
+                _app_icon_img = tk.PhotoImage(
+                    file=resource_path(os.path.join("assets", "app_icon.png")))
+                window.iconphoto(True, _app_icon_img)
     except Exception:
         pass
 
@@ -206,7 +218,8 @@ class ThemedDialog:
         bar.pack(fill="x", padx=22, pady=(0, 18))
         self.default_btn = None
         for text, value, style in reversed(list(buttons)):
-            colors = {"primary": dict(fg_color=T["accent"], hover_color=T["accent_hover"],
+            colors = {"primary": dict(fg_color=T.get("accent_fill", T["accent"]),
+                                      hover_color=T.get("accent_fill_hover", T["accent_hover"]),
                                       text_color=T["accent_text"], border_width=0),
                       "danger": dict(fg_color=T["error"], hover_color=T.get("danger_hover", "#e0485a"),
                                      text_color="#FFFFFF", border_width=0)}.get(

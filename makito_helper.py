@@ -15,6 +15,7 @@ import webbrowser
 import customtkinter as ctk
 from PIL import Image
 
+import splash
 import ui_widgets as uw
 import win_extras
 from version import __version__
@@ -171,7 +172,7 @@ THEMES["streaming_idiot"] = {
     "text": "#FFFFFF",        # plugin-label
     "muted": "#a9a5c4",       # plugin-value: readouts, labels
     "body": "#d4d1e6",        # ink-body: running text (log)
-    "faint": "#6e6a8f",       # disabled text, hints
+    "faint": "#8d89ae",       # disabled text, hints (4.6:1 on the background)
     "accent": "#ffd23f",      # accent-makito: this tool's one signal (golden yellow)
     "accent_hover": "#f0bf1f",
     "accent_text": "#14183c", # navy text on the accent / pill
@@ -190,6 +191,7 @@ THEMES["streaming_idiot"] = {
     "pill_bad_bg": "#45202c", "pill_ok_bg": "#1f3b33", "pill_info_bg": "#1d3a4a",
     "side": "#23213d",        # left pane background
     "danger_hover": "#e0485a",
+    "accent_fill": "#ffd23f", "accent_fill_hover": "#f0bf1f",   # filled primary buttons
     "radius": 6,              # button corner radius
 }
 THEMES["haivision"] = {
@@ -209,12 +211,13 @@ THEMES["haivision"] = {
     "text": "#FFFFFF",
     "muted": "#9aa4ae",
     "body": "#d3d8dd",
-    "faint": "#5f6973",
-    "accent": "#1e88e5",      # Haivision blue
-    "accent_hover": "#1873c4",
+    "faint": "#858fa0",       # hints (5:1 on the background)
+    "accent": "#3d9cf0",      # Haivision blue for text, tabs, links (5.7:1)
+    "accent_hover": "#2f8ae0",
     "accent_text": "#FFFFFF",
-    "pill": "#1e88e5",        # the main action is a plain blue button
-    "pill_hover": "#1873c4",
+    "accent_fill": "#1976d2", "accent_fill_hover": "#1565c0",   # buttons: white text 4.6:1
+    "pill": "#1976d2",        # the main action is a plain blue button
+    "pill_hover": "#1565c0",
     "ok": "#43b649",          # streaming green
     "busy": "#f2b705",        # alert yellow
     "error": "#e5484d",
@@ -407,8 +410,10 @@ class GroupEditor:
 class App:
     """Two-pane window: device & group list on the left, the selection on the right."""
 
-    def __init__(self, root):
+    def __init__(self, root, progress=None):
         self.root = root
+        step = progress or (lambda text, frac: None)   # startup splash (see splash.py)
+        step("Reading settings", 0.12)
         self.cfg = load_config()
         # Devices with HTTP on (or being switched), by IP. Each has its own SSH
         # session, auto-off deadline and state: "starting" | "on" | "stopping".
@@ -450,10 +455,11 @@ class App:
         self.secondary = dict(corner_radius=T["radius"], fg_color=T["control"], border_width=1,
                               border_color=T["bezel"], hover_color=T["hover"],
                               text_color=T["text"], text_color_disabled=THEME["faint"])
-        self.primary = dict(corner_radius=T["radius"], fg_color=T["accent"],
-                            hover_color=T["accent_hover"], text_color=T["accent_text"],
+        self.primary = dict(corner_radius=T["radius"], fg_color=T["accent_fill"],
+                            hover_color=T["accent_fill_hover"], text_color=T["accent_text"],
                             text_color_disabled=T["disabled_on_accent"])
 
+        step("Building the window", 0.25)
         self.setup_tree_style()
         self.build_header()
         self.build_statusbar()
@@ -461,10 +467,13 @@ class App:
         body.pack(fill="both", expand=True)
         body.columnconfigure(2, weight=1)
         body.rowconfigure(0, weight=1)
+        step("Building the device list", 0.38)
         self.build_sidebar(body)
         tk.Frame(body, bg=THEME["display"], width=1).grid(row=0, column=1, sticky="ns")
+        step("Building the device panels", 0.5)
         self.build_detail(body)
 
+        step("Opening the log and saved SSH host keys", 0.62)
         self.logfile = win_extras.LogFile(data_dir())
         self.logfile.write(f"===== {APP_TITLE} started by {win_extras.who()} =====")
         self.host_keys = HostKeyStore(os.path.join(data_dir(), "known_hosts.json"))
@@ -473,8 +482,18 @@ class App:
         self.build_context_menu()
         self.bind_shortcuts()
         self.add_tooltips()
+        step("Connecting to the Windows password store" if sys.platform.startswith("win")
+             else "Connecting to the password store", 0.72)
+        try:
+            win_extras._kr()   # load the keyring backend now rather than on first use
+        except Exception:
+            pass
 
+        n = len(self.cfg["devices"])
+        step(f"Loading {n} saved device{'s' if n != 1 else ''}", 0.84)
         self.go_home()
+        self.refresh_sidebar(now=True)
+        step("Restoring the last device", 0.95)
         self.update_active_title()
         self.tick()
 
@@ -3268,6 +3287,7 @@ def use_bundled_fonts(root):
 def main():
     uw.load_fonts()   # before Tk starts, so Windows lists the private fonts
     if "--selftest" in sys.argv:
+        splash.close_boot_splash()
         i = sys.argv.index("--selftest")
         selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else "selftest.json")
     try:
@@ -3277,8 +3297,26 @@ def main():
         pass
     ctk.set_appearance_mode("dark")
     root = ctk.CTk()
+    root.withdraw()                 # stays hidden behind the splash until it's built
+    root._hold_titlebar = True      # see ui_widgets.dark_titlebar
     use_bundled_fonts(root)
-    App(root)
+    theme = load_config().get("theme")
+    THEME.update(THEMES.get(theme, THEMES["streaming_idiot"]))
+    try:
+        sp = splash.Splash(root, APP_NAME, __version__, haivision=(theme == "haivision"))
+    except Exception:
+        sp = None
+        splash.close_boot_splash()
+    try:
+        App(root, progress=sp.step if sp else None)
+    finally:
+        if sp:
+            sp.close()
+        splash.close_boot_splash()
+    root._hold_titlebar = False
+    root.deiconify()
+    root.lift()
+    root.focus_force()
     root.mainloop()
 
 
