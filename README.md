@@ -20,25 +20,47 @@ The window has two panes:
 - **Right - the selected device (or group).**
   - The main button changes with the state: **Enable HTTP & Open** when it is off, **Open Web Page** when it is on. Next to it: **Disable HTTP** and **Check Status**.
   - **Overview** tab: model, part number, serial and firmware (read with `haiversion` on connect) beside ports, ping, hop count and HTTPS certificate expiry (from **Check Status**).
+  - **Streams & encoders** (under the Overview cards): every stream with its destination, SRT caller/listener, state, bitrate, SRT round-trip time, dropped packets and last error, plus each video encoder's input (e.g. `BNC-1 → 1280x720p59`), state, bitrate, dropped frames, load and up time. See [Stream health](#stream-health).
   - **Login** tab: IP / DNS name, nickname, username, password, *Remember password*, and **Remove from list**.
   - **Log** tab: that device's activity (tick *Show all devices* for everything), plus **Open log folder**.
   - Selecting a **group** shows its members with **Enable Group**, **Disable Group** and **Edit Group...**.
 - **Bottom bar:** latest status message, how many devices are active, the **Auto-off** time and **Disable All**.
 
-What happens when you enable a device: the app checks it's reachable, logs in over SSH (checking the saved host key), runs `haiversion`, runs `service http start`, waits up to 60 s for the web server, **stays logged in** while HTTP is on (the Makito web server can stop when its SSH session closes), and opens `http://<ip>/`. **Disable HTTP** sends `service http stop` over that session (answering the `(y,N)` question) and confirms port 80 closed.
+What happens when you enable a device: the app checks it's reachable, logs in over SSH (checking the saved host key), runs `haiversion`, reads the streams and encoders, runs `service http start`, waits up to 60 s for the web server, **stays logged in** while HTTP is on (the Makito web server can stop when its SSH session closes), and opens `http://<ip>/`. **Disable HTTP** sends `service http stop` over that session (answering the `(y,N)` question) and confirms port 80 closed.
 
 Other behaviour:
 
 - Several devices can be on at once; each has its own SSH session and auto-off countdown, and a Windows notification appears when auto-off turns one off.
-- **Check All** (bottom of the list) checks every saved device at once - HTTP left on by someone else, ping, hops, certificates.
+- **Check All** (bottom of the list) checks every saved device at once - HTTP left on by someone else, ping, hops, certificates, and streams/encoders on devices with a saved password.
 - *All encoders (auto)* and *All decoders (auto)* groups are built from each device's card type; create your own with **+ New group...** (always under the Groups list) and change them with **Edit Group...**.
 - Closing the window while devices are on offers to turn them all off first.
+
+## Stream health
+
+Read-only - the app never starts, stops or changes a stream. It runs two show commands over SSH:
+
+- `stream all get all` on every unit (encoders and decoders)
+- `videnc all get all` on encoders (skipped on units known to be decoders)
+
+When: on **Enable HTTP** (same login, before HTTP starts), on **Check Status**, and on **Check All**. Check Status and Check All need the password - the open session if the device is on, otherwise a saved password (or the one typed in the Login tab). Devices without one just get the network checks.
+
+How each line is judged:
+
+| Shown | Meaning |
+|---|---|
+| **Live** (green) | running and the bitrate is above 0 |
+| **Connecting** (amber) | `CONNECTING` / `LISTENING` / `RECONNECTING`, or running with no data - the far end isn't there |
+| **Error** (red) | the state contains `ERROR` or `FAIL` |
+| **Stopped** (grey) | `STOPPED` - bitrate/RTT are hidden because the Makito keeps the last run's counters |
+| **No input** (red) | a video encoder with `Input Present: No` |
+
+The **Streams** column in the device list sums this up (`2 live · 7.9 Mb/s`, `⚠ 1 connecting`, `✖ no input`, `stopped`) and sorts problems to the top. Check All lists every stream or encoder problem in its summary.
 
 ## Working faster
 
 - **Select several devices** with Ctrl-click / Shift-click (Ctrl+A for all shown); a bar appears with **Enable / Disable / Check** for just those devices.
 - **Right-click** a device (or a selection) for Enable & Open, Open web page, Disable, Check status, Copy IP address, **Add to group** (or a new group with the selection) and Remove.
-- **Sort** the device list by clicking a column heading - Device, IP, Type, **Firmware**, **Cert** (days left; `⚠` = expiring soon, `✖` = expired) or State.
+- **Sort** the device list by clicking a column heading - Device, IP, Type, **Streams** (problems first), **Cert** (days left; `⚠` = expiring soon, `✖` = expired) or State.
 - **Keyboard:** Ctrl+F search, Enter enable/open the selection, F5 check status, Delete remove, Esc clear the search.
 - Hover over buttons and list cells for **tooltips**; routine successes appear as a small notice in the corner, errors still pop up. A progress bar shows group operations, Check All and imports.
 
@@ -52,9 +74,9 @@ Click **Import CSV...** (bottom of the device list). The file needs a header row
 
 ```
 ip,nickname,username,groups,type
-10.234.104.251,Studio B encoder,admin,Studio B;Control Room,Encoder
+10.10.20.11,Studio B encoder,admin,Studio B;Control Room,Encoder
 cpenc7.example.com,Truck 3,admin,Trucks,Encoder
-10.234.104.30,Control Rm decoder,admin,Control Room,Decoder
+10.10.20.30,Control Rm decoder,admin,Control Room,Decoder
 ```
 
 | Column | Meaning |
@@ -92,7 +114,8 @@ The app saves `makito_helper.json` next to the exe (or in `%APPDATA%\MakitoHelpe
 | `info_command` | `haiversion` | Read-only command whose model/serial/firmware lines are logged on connect (`""` to skip) |
 | `cert_warn_days` | `30` | Warn when the HTTPS certificate expires within this many days |
 | `max_parallel` | `8` | How many devices are switched on at the same time; the rest wait in a queue (Enable Group, many enables) |
-| `check_parallel` | `32` | How many devices Check All / Disable Group check at the same time |
+| `check_parallel` | `32` | How many devices Check All / Disable Group check at the same time (16 when it also logs in to read streams) |
+| `check_streams` | `true` | Check All also reads streams and encoders on devices with a saved password |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 
@@ -107,6 +130,7 @@ If your firmware uses different commands (for example, if it needs `service http
 - **Passwords** are stored only in Windows Credential Manager (entries named `MakitoHelper`), never in files. Untick *Remember password* to delete them.
 - **Where files go:** settings, logs and saved host keys are kept next to the exe when that folder is writable (portable use). If it isn't (e.g. installed under Program Files) they go to `%APPDATA%\MakitoHelper`.
 - **Audit log:** `logs\MakitoHelper_YYYY-MM-DD.log` records which Windows user enabled or disabled HTTP on which device and when.
+- **Read-only stream checks:** `stream all get all` and `videnc all get all` only display settings and statistics; they are run on Enable, Check Status and Check All (`check_streams: false` turns the Check All part off).
 - **Network use:** SSH (22) to the devices, TCP checks of ports 80/443, ICMP ping, and a TLS handshake on 443 to read the certificate (it is read, not trusted). Nothing else.
 - **Version:** shown in the title bar and in the exe's *Properties > Details*.
 

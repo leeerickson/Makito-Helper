@@ -1,0 +1,88 @@
+Stream ID               : 1
+Name                    : "Ingest A"
+Configuration:
+  Address               : 192.0.2.11
+  UDP Port              : 5555
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  Contents              : Video ("H.264 Video Encoder 0":0),
+                          Audio ("Audio Encoder 0":0)
+  Video PID             : 33 (0x21)
+  TOS                   : 0x60 (DSCP CS3)
+  Bandwidth             : 6,529 kbps
+  Traffic Shaping       : Off
+  AES Encryption        : Off
+  Added Latency         : 250 ms
+  Persistent            : Yes
+Statistics:
+  State                 : STOPPED
+  Source Port           : 35440
+  Bitrate               : 711 kbps
+  SRT v1.3.2:
+    Peer Version        : 1.5.5
+    Reconnections       : 0
+    Resent Packets      : 142
+    Dropped Packets     : 0
+    RTT                 : 47.614 ms
+    Path Max Bandwidth  : 26,951 kbps
+    Latency             : 250 ms
+
+Stream ID               : 2
+Name                    : "Ingest B"
+Configuration:
+  Address               : 192.0.2.12
+  UDP Port              : 5555
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  Contents              : Video ("H.264 Video Encoder 2":2),
+                          Audio ("Audio Encoder 2":2)
+  Video PID             : 33 (0x21)
+  TOS                   : 0x60 (DSCP CS3)
+  Bandwidth             : 6,529 kbps
+  Traffic Shaping       : On
+  AES Encryption        : On
+  Key Length            : 256 bits
+  Added Latency         : 2000 ms
+  Persistent            : Yes
+Statistics:
+  State                 : STOPPED
+  Source Port           : 43317
+  Bitrate               : 6,085 kbps
+  SRT v1.3.2:
+    Peer Version        : 1.5.5
+    Reconnections       : 0
+    Resent Packets      : 7,229
+    Dropped Packets     : 996
+    RTT                 : 43.668 ms
+    Path Max Bandwidth  : 26,951 kbps
+    Latency             : 2 sec
+
+Stream ID               : 3
+Name                    : "Ingest C"
+Configuration:
+  Address               : 192.0.2.13
+  UDP Port              : 5555
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  Contents              : Video ("H.264 Video Encoder 0":0),
+                          Audio ("Audio Encoder 0":0)
+  Video PID             : 33 (0x21)
+  TOS                   : 0x60 (DSCP CS3)
+  Bandwidth             : 6,529 kbps
+  Traffic Shaping       : Off
+  AES Encryption        : Off
+  Added Latency         : 20 ms
+  Persistent            : Yes
+Statistics:
+  State                 : STOPPED
+  Source Port           : 0
+  Bitrate               : 0 kbps
+  SRT v:
+    Reconnections       : 0
+    Resent Packets      : 0
+    Dropped Packets     : 0
+    RTT                 : 0 ms
+    Path Max Bandwidth  : Unknown
+    Latency             : 0 ms
+
+3 streams displayed.

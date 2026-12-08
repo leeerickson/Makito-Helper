@@ -18,7 +18,9 @@ from PIL import Image
 import ui_widgets as uw
 import win_extras
 from version import __version__
-from makito_ssh import (HostKeyChanged, HostKeyStore, MakitoError, MakitoSession,
+from makito_ssh import (STREAM_COMMAND, VIDENC_COMMAND, parse_encoders, parse_streams,
+                        stream_summary,
+                        HostKeyChanged, HostKeyStore, MakitoError, MakitoSession,
                         cert_info, describe_cert, device_info_lines, ping_stats, is_ip, port_open, resolve_ip, reverse_dns,
                         run_commands, unreachable_message, wait_for_port,
                         wait_for_port_closed)
@@ -40,6 +42,8 @@ DEFAULT_CONFIG = {
     "info_command": "haiversion",
     "device_info": {},    # IP -> {"lines": [...], "time": "..."} from the last connect
     "net_info": {},       # IP -> {"lines": [...], "time": "..."} from the last Check Status
+    "streams": {},        # IP -> {"list": [...], "time": "..."} from `stream all get all`
+    "check_streams": True,  # Check All also reads streams (devices with a saved password)
     "groups": {},         # group name -> [IP, ...]
     "cert_warn_days": 30,  # warn when the HTTPS certificate expires within this many days
     "max_parallel": 8,     # devices switched on at the same time (the rest wait in a queue)
@@ -133,6 +137,7 @@ def load_config():
     cfg["nicknames"] = dict(cfg.get("nicknames") or {})
     cfg["device_info"] = dict(cfg.get("device_info") or {})
     cfg["net_info"] = dict(cfg.get("net_info") or {})
+    cfg["streams"] = dict(cfg.get("streams") or {})
     cfg["groups"] = {k: list(v) for k, v in (cfg.get("groups") or {}).items()}
     if cfg.get("auto_off") not in AUTO_OFF_CHOICES:
         cfg["auto_off"] = "30 min"
@@ -648,11 +653,11 @@ class App:
         df = self.display_panel(side)
         df.pack(fill="both", expand=True, padx=(14, 14))
         self.dev_tree, dbar = self.make_tree(
-            df, ("ip", "type", "fw", "cert", "state"),
-            ("Device", "IP", "Type", "Firmware", "Cert", "State"),
-            (138, 100, 38, 62, 82, 70), select="extended")
-        self.dev_cols = {"#0": "name", "ip": "ip", "type": "type", "fw": "fw", "cert": "cert",
-                         "state": "state"}
+            df, ("ip", "type", "streams", "cert", "state"),
+            ("Device", "IP", "Type", "Streams", "Cert", "State"),
+            (114, 94, 44, 124, 60, 56), select="extended")
+        self.dev_cols = {"#0": "name", "ip": "ip", "type": "type", "streams": "streams",
+                         "cert": "cert", "state": "state"}
         for col, key in self.dev_cols.items():
             self.dev_tree.heading(col, command=lambda k=key: self.sort_by(k))
         self.dev_tree.tag_configure("bad", foreground=T["error"])
@@ -764,6 +769,28 @@ class App:
         c1.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         c2, self.ov_net = self.card(f, "NETWORK & CERTIFICATE")
         c2.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        sp = self.display_panel(f)
+        sp.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
+        f.rowconfigure(1, weight=1)
+        head = ctk.CTkFrame(sp.inner, fg_color=THEME["display"])
+        head.pack(fill="x", padx=6, pady=(4, 2))
+        ctk.CTkLabel(head, text="STREAMS & ENCODERS", font=(FONT, 10, "bold"),
+                     text_color=THEME["muted"]).pack(side="left")
+        self.ov_streams_note = ctk.CTkLabel(head, text="", font=(FONT, 11),
+                                            text_color=THEME["faint"])
+        self.ov_streams_note.pack(side="right")
+        tf = ctk.CTkFrame(sp.inner, fg_color=THEME["display"])
+        tf.pack(fill="both", expand=True)
+        self.ov_streams, sbar = self.make_tree(
+            tf, ("dest", "type", "state", "rate", "rtt", "lost", "err"),
+            ("Stream", "Destination", "Type", "State", "Bitrate", "RTT", "Drops", "Last error"),
+            (156, 146, 84, 92, 70, 52, 52, 190), height=5, select="browse")
+        self.ov_streams.pack(side="left", fill="both", expand=True)
+        sbar.pack(side="right", fill="y")
+        self.ov_streams.tag_configure("bad", foreground=THEME["error"])
+        self.ov_streams.tag_configure("warn", foreground="#ffb020")
+        self.ov_streams.tag_configure("ok", foreground=THEME["ok"])
+        self.ov_streams.tag_configure("idle", foreground=THEME["muted"])
         return f
 
     def build_login(self):
@@ -785,7 +812,7 @@ class App:
 
         label("IP address or DNS name", 0, 0)
         label("Nickname (optional)", 0, 1)
-        self.ip_entry = entry(1, 0, textvariable=self.ip, placeholder_text="e.g. 10.234.104.251")
+        self.ip_entry = entry(1, 0, textvariable=self.ip, placeholder_text="e.g. 10.10.20.11")
         self.ip_entry.bind("<Return>", lambda e: self.on_open())
         nick = entry(1, 1, textvariable=self.nick,
                      placeholder_text='e.g. "Studio B encoder" or "Truck 3"')
@@ -1064,7 +1091,7 @@ class App:
         for old in dropped:  # forget details of devices that dropped off
             win_extras.delete_password(old, self.cfg["users"].get(old, "admin"))
         keep = set(self.cfg["devices"]) | set(self.cfg["recent_ips"]) | set(self.active)
-        for key in ("users", "names", "nicknames", "device_info", "net_info"):
+        for key in ("users", "names", "nicknames", "device_info", "net_info", "streams"):
             self.cfg[key] = {k: v for k, v in self.cfg[key].items() if k in keep}
         self.cfg["username"] = user
         if pw and self.remember_pw.get():
@@ -1100,7 +1127,7 @@ class App:
                 if ip in members:
                     members.remove(ip)
             if ip not in self.active:
-                for key in ("users", "names", "nicknames", "device_info", "net_info", "types"):
+                for key in ("users", "names", "nicknames", "device_info", "net_info", "types", "streams"):
                     self.cfg[key].pop(ip, None)
             self.log("Removed from the list (and its saved password).", ip)
         save_config(self.cfg)
@@ -1366,6 +1393,15 @@ class App:
             self.multi = {host}
             self.update_selbar()
         self.sel = ("device", host)
+        t = self.dev_tree
+        if t.exists(host) and host not in t.selection() or t.focus() != host:
+            # Make the tree agree now: the list refresh below is coalesced, and a
+            # <<TreeviewSelect>> arriving before it would read the old row and jump back.
+            self._selecting = True
+            if t.exists(host):
+                t.selection_set([ip for ip in self.multi | {host} if t.exists(ip)])
+                t.focus(host)
+            self.root.after_idle(self._end_selecting)
         self.ip_entry.configure(state="disabled")
         if self.ip.get() != host:
             self.ip.set(host)      # fills username, nickname, saved password
@@ -1549,7 +1585,24 @@ class App:
 
     def device_values(self, ip):
         kind = {"Encoder": "ENC", "Decoder": "DEC"}.get(self.device_type(ip), "")
-        return (ip, kind, self.firmware(ip), self.cert_text(ip), self.device_state_text(ip))
+        return (ip, kind, self.streams_text(ip), self.cert_text(ip), self.device_state_text(ip))
+
+    def device_streams(self, ip):
+        return self.cfg["streams"].get(ip, {}).get("list", [])
+
+    def stream_health(self, ip):
+        """(text, level) for the list: stream summary, overridden by a dead encoder input."""
+        text, level = stream_summary(self.device_streams(ip))
+        encs = self.cfg["streams"].get(ip, {}).get("encoders", [])
+        bad = [e for e in encs if e["health"] in ("no_input", "error")]
+        if bad:
+            return ("no input" if bad[0]["health"] == "no_input" else "encoder error"), "bad"
+        return text, level
+
+    def streams_text(self, ip):
+        text, level = self.stream_health(ip)
+        mark = {"bad": "\u2716 ", "warn": "\u26a0 "}.get(level, "")
+        return mark + text
 
     def device_tags(self, ip):
         return ()  # colours come from the status dot and the cert marker, not whole rows
@@ -1572,6 +1625,8 @@ class App:
             "ip": ip_key,
             "type": lambda ip: (self.device_type(ip) or "~", natural_key(self.device_name(ip))),
             "fw": lambda ip: (natural_key(self.firmware(ip)) if self.firmware(ip) else [chr(0x10FFFF)]),
+            "streams": lambda ip: ({"bad": 0, "warn": 1, "ok": 2, "idle": 3, "none": 4}[
+                self.stream_health(ip)[1]], natural_key(self.device_name(ip))),
             "cert": lambda ip: (self.cert_days(ip) if self.cert_days(ip) is not None else 10 ** 6),
             "state": lambda ip: (state_rank.get(self.active.get(ip, {}).get("state"), 3),
                                  natural_key(self.device_name(ip))),
@@ -1599,7 +1654,7 @@ class App:
         shown = self.filtered_devices()
         t = self.dev_tree
         col, desc = self.cfg.get("sort", ["name", False])
-        names = {"name": "Device", "ip": "IP", "type": "Type", "fw": "Firmware", "cert": "Cert",
+        names = {"name": "Device", "ip": "IP", "type": "Type", "streams": "Streams", "cert": "Cert",
                  "state": "State"}
         for c, key in self.dev_cols.items():
             t.heading(c, text=names[key] + ((" \u25BE" if desc else " \u25B4") if key == col else ""))
@@ -1617,11 +1672,14 @@ class App:
             if keep:
                 t.selection_set(keep)
             if sel and t.exists(sel):
+                t.focus(sel)   # a stale focus row would win in on_device_pick
                 if getattr(self, "_scroll_to_sel", False):
                     t.see(sel)
             self._scroll_to_sel = False
         finally:
-            self._selecting = False
+            # Tk queues <<TreeviewSelect>> for the selection_set above and delivers it on the
+            # next pass of the event loop, so keep ignoring picks until that has happened.
+            self.root.after_idle(self._end_selecting)
         on = sum(1 for d in self.active.values() if d["state"] == "on")
         self.dev_count.configure(text=f"DEVICES  ({len(shown)} shown" +
                                  (f", {on} on)" if on else ")"))
@@ -1649,6 +1707,9 @@ class App:
             self._selecting = False
         if self.sel[0] == "group":
             self.render_group()
+
+    def _end_selecting(self):
+        self._selecting = False
 
     def on_device_pick(self, _event=None):
         if self._selecting:
@@ -1782,6 +1843,54 @@ class App:
             rows.append(("Checked", net["time"], T["muted"]))
         self.kv(self.ov_net, rows, "Click Check Status for ports, ping, hop count and the "
                                    "HTTPS certificate expiry.")
+        self.render_streams(ip)
+
+    def render_streams(self, ip):
+        t = self.ov_streams
+        t.delete(*t.get_children())
+        data = self.cfg["streams"].get(ip) if ip else None
+        if not data:
+            self.ov_streams_note.configure(
+                text="Read on Enable or Check Status (needs the password)" if ip else "")
+            return
+        self.ov_streams_note.configure(text=f"read {data['time']}  \u00b7  {STREAM_COMMAND}")
+        level = {"live": "ok", "connecting": "warn", "error": "bad", "stopped": "idle"}
+        elevel = {"ok": "ok", "no_input": "bad", "error": "bad", "stopped": "idle"}
+        for e in data.get("encoders", []):
+            src = " \u2192 ".join(x for x in (e.get("input"), e.get("input_format")) if x)
+            state = "No input" if e["health"] == "no_input" else (e.get("state") or "").title()
+            r = e.get("bitrate_kbps")
+            r = "" if r is None or e["health"] != "ok" else (
+                f"{r / 1000:.1f} Mb/s" if r >= 1000 else f"{r:.0f} kb/s")
+            bits = []
+            if e.get("load") is not None:
+                bits.append(f"load {e['load']:.0f}%")
+            if e.get("fps"):
+                bits.append(f"{e['fps']:g} fps")
+            if e.get("uptime"):
+                bits.append(f"up {e['uptime']}")
+            t.insert("", "end", text=f"  \u25b6 Video enc {e['id']}", values=(
+                src, "H.264 enc", state, r, "",
+                "" if e.get("dropped") is None else f"{e['dropped']:.0f}",
+                "  \u00b7  ".join(bits)), tags=(elevel.get(e["health"], "idle"),))
+        for st in data["list"]:
+            dest = f"{st['address']} : {st['port']}" if st.get("address") else ""
+            kind = " ".join(x for x in (st.get("encapsulation", "").replace("TS-", ""),
+                                        st.get("mode", "").lower()) if x)
+            rate = st.get("bitrate_kbps")
+            rate = "" if rate is None else (f"{rate / 1000:.1f} Mb/s" if rate >= 1000
+                                            else f"{rate:.0f} kb/s")
+            rtt = "" if st.get("rtt_ms") is None else f"{st['rtt_ms']:.0f} ms"
+            lost = st.get("srt_lost") if st.get("srt_lost") is not None else st.get("lost")
+            lost = "" if lost is None else f"{lost:.0f}"
+            err = st.get("last_error", "")
+            if err and st.get("error_when"):
+                err += f"  ({st['error_when']})"
+            if st["health"] == "stopped":
+                err, rate, rtt = "", "", ""   # counters on a stopped stream are stale
+            t.insert("", "end", text=f"  {st['id']}  {st.get('name', '')}",
+                     values=(dest, kind, st.get("state", "").title(), rate, rtt, lost, err),
+                     tags=(level.get(st["health"], "idle"),))
 
     def render_group(self):
         name = self.sel[1]
@@ -1965,7 +2074,7 @@ class App:
             # when the SSH session that started it closes (PuTTY left open works).
             ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=log,
                                 host_keys=self.host_keys)
-            lines = []
+            lines, streams = [], None
             try:
                 info_cmd = (self.cfg.get("info_command") or "").strip()
                 if info_cmd:  # read-only: show model / firmware / serial
@@ -1976,6 +2085,13 @@ class App:
                             log("Device info:\n    " + "\n    ".join(lines))
                     except Exception as exc:
                         log(f"(could not read device info: {exc})")
+                try:
+                    streams = self.read_streams(ip, None, session=ssh)
+                    txt, _ = stream_summary(streams[0])
+                    log(f"Streams: {len(streams[0])} configured" + (f", {txt}" if txt else ""))
+                except Exception as exc:
+                    streams = None
+                    log(f"(could not read streams: {exc})")
                 ssh.run(on_cmds)
                 log(f"Waiting for the web server (port {port}) - up to 60 s ...")
                 t0 = time.time()
@@ -1988,7 +2104,7 @@ class App:
                     "Staying logged in until you disable it.")
             else:
                 log(f"Port {port} did not answer within 60 s.")
-            return up, ssh, lines
+            return up, ssh, lines, streams
 
         def done(res, err):
             in_batch = bool(self.batch and ip in self.batch["pending"])
@@ -2008,7 +2124,9 @@ class App:
                     self.batch_done(ip, False, "host key changed")
                 return
             self.pump_queue()
-            up, ssh, lines = res
+            up, ssh, lines, streams = res
+            if streams is not None:
+                self.store_streams(ip, streams)
             if lines:
                 self.cfg["device_info"][ip] = {"lines": lines,
                                                "time": time.strftime("%Y-%m-%d %H:%M")}
@@ -2520,7 +2638,73 @@ class App:
                         " (no passwords)")
 
     # ---- checks --------------------------------------------------------
-    def probe(self, ip, quick=False):
+    def stream_creds(self, ip):
+        """(user, password) for a read-only stream check, without prompting; None if unknown."""
+        d = self.active.get(ip)
+        if d and d.get("pw"):
+            return d["user"], d["pw"]
+        user = self.cfg["users"].get(ip) or self.cfg.get("username", "admin")
+        pw = win_extras.get_password(ip, user)
+        if not pw and self.host() == ip and self.pw.get():
+            pw = self.pw.get()
+        return (user, pw) if pw else None
+
+    def read_streams(self, ip, creds, session=None):
+        """Run `stream all get all` (read-only) and parse it. Runs in a worker thread."""
+        log = self.dev_log(ip)
+        if session is None:
+            d = self.active.get(ip)
+            if d and d.get("ssh") and d["ssh"].alive():
+                session = d["ssh"]
+        def read(sess):
+            out = sess.run([STREAM_COMMAND], check_errors=False, show=False)
+            enc = ""
+            if self.cfg["types"].get(ip) != "decoder":   # decoders have no videnc
+                enc = sess.run([VIDENC_COMMAND], check_errors=False, show=False)
+            return out, enc
+
+        if session is not None:
+            out, enc = read(session)
+        else:
+            user, pw = creds
+            ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=lambda m: None,
+                                host_keys=self.host_keys)
+            try:
+                out, enc = read(ssh)
+            finally:
+                ssh.close(quiet=True)
+        streams = parse_streams(out)
+        if not streams and "not found" in out.lower():
+            raise MakitoError("This unit has no `stream` command.")
+        return streams, parse_encoders(enc)
+
+    def store_streams(self, ip, result):
+        streams, encoders = result
+        keep = ("id", "name", "address", "port", "encapsulation", "mode", "aes", "latency",
+                "state", "output", "uptime", "bitrate_kbps", "lost", "srt_lost", "srt_dropped",
+                "rtt_ms", "reconnections", "last_error", "error_when", "health")
+        ekeep = ("id", "name", "input", "input_present", "input_format", "resolution", "state",
+                 "uptime", "fps", "bitrate_kbps", "dropped", "resets", "load", "cc", "health")
+        self.cfg["streams"][ip] = {"list": [{k: st.get(k) for k in keep} for st in streams],
+                                   "encoders": [{k: e.get(k) for k in ekeep} for e in encoders],
+                                   "time": time.strftime("%Y-%m-%d %H:%M")}
+
+    def stream_problems(self, ip):
+        out = []
+        for e in self.cfg["streams"].get(ip, {}).get("encoders", []):
+            if e["health"] == "no_input":
+                out.append(f"video encoder {e['id']} ({e.get('input') or '?'}): no input signal")
+            elif e["health"] == "error":
+                out.append(f"video encoder {e['id']}: {e.get('state', '').title()}")
+        for st in self.device_streams(ip):
+            if st["health"] in ("connecting", "error"):
+                why = st.get("state", "").title()
+                if st.get("last_error"):
+                    why += f" \u00b7 {st['last_error']}"
+                out.append(f"stream {st['id']} \"{st.get('name', '')}\": {why}")
+        return out
+
+    def probe(self, ip, quick=False, creds=None):
         """Network checks for one device (runs in a worker thread). Changes nothing.
 
         quick=True (bulk checks) pings twice with shorter timeouts.
@@ -2531,6 +2715,11 @@ class App:
                "https": port_open(ip, 443, t)}
         res["ping"] = ping_stats(ip, count=2, timeout_ms=700) if quick else ping_stats(ip)
         res["cert"] = cert_info(ip) if res["https"] else None
+        if creds and res["ssh"]:
+            try:
+                res["streams"] = self.read_streams(ip, creds)
+            except Exception as exc:  # stream read is a bonus; never fail the check
+                res["streams_error"] = str(exc).splitlines()[0]
         return res
 
     def net_lines(self, res):
@@ -2558,11 +2747,15 @@ class App:
             return
         ip = host
 
+        creds = self.stream_creds(host) if is_ip(host) else None
+
         def work():
-            nonlocal ip
+            nonlocal ip, creds
             ip = resolve_ip(host)
-            self.set_status(f"Checking {ip} (ping, ports, certificate) ...")
-            return self.probe(ip)
+            if creds is None:
+                creds = self.stream_creds(ip)
+            self.set_status(f"Checking {ip} (ping, ports, certificate, streams) ...")
+            return self.probe(ip, creds=creds)
 
         def done(res, err):
             if err:
@@ -2578,6 +2771,15 @@ class App:
             lines, level = self.net_lines(res)
             self.log("Status:\n    " + "\n    ".join(lines), ip)
             self.cfg["net_info"][ip] = {"lines": lines, "time": time.strftime("%Y-%m-%d %H:%M")}
+            if "streams" in res:
+                self.store_streams(ip, res["streams"])
+                txt, _ = stream_summary(res["streams"][0])
+                self.log(f"Streams: {len(res['streams'][0])} configured" + (f", {txt}" if txt else ""), ip)
+                for p in self.stream_problems(ip):
+                    self.log("  " + p, ip)
+            elif res.get("streams_error"):
+                self.log(f"(streams not read: {res['streams_error']})", ip)
+            self.update_row(ip)
             if ip in self.cfg["recent_ips"] or ip in self.active:
                 save_config(self.cfg)
             if self.host() in (ip, host):
@@ -2609,13 +2811,17 @@ class App:
         if self.busy:
             return
         self.show_progress(0)
+        creds = {ip: self.stream_creds(ip) for ip in ips} if self.cfg.get("check_streams", True) \
+            else {}
 
         def work():
             from concurrent.futures import ThreadPoolExecutor, as_completed
             workers = max(1, min(int(self.cfg.get("check_parallel", 32)), len(ips)))
+            if any(creds.values()):
+                workers = min(workers, 16)  # these log in over SSH too: be gentle
             results, done_n = {}, 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = {pool.submit(self.probe, ip, len(ips) > 20): ip for ip in ips}
+                futs = {pool.submit(self.probe, ip, len(ips) > 20, creds.get(ip)): ip for ip in ips}
                 for f in as_completed(futs):
                     results[futs[f]] = f.result()
                     done_n += 1
@@ -2635,7 +2841,7 @@ class App:
             now = time.strftime("%Y-%m-%d %H:%M")
             warn_days = int(self.cfg.get("cert_warn_days", 30))
             self.log(f"Status of {label}:")
-            left_on, certs, unreachable = [], [], []
+            left_on, certs, unreachable, stream_issues = [], [], [], []
             for ip, res in results:
                 reachable = res["ssh"] or res["http"] or res["https"] or res["ping"]["avg_ms"]
                 if res["http"]:
@@ -2653,6 +2859,10 @@ class App:
                 self.log(f"    {state:<19} {ping:>9}  {hops:<7}  {cert:<12}  {self.label_for(ip)}")
                 if reachable:
                     self.cfg["net_info"][ip] = {"lines": self.net_lines(res)[0], "time": now}
+                if "streams" in res:
+                    self.store_streams(ip, res["streams"])
+                    for p in self.stream_problems(ip):
+                        stream_issues.append(f"{self.label_for(ip)}: {p}")
                 else:
                     unreachable.append(ip)
                 if res["http"] and ip not in self.active:
@@ -2671,15 +2881,19 @@ class App:
             if certs:
                 warn.append(f"Certificates expired or expiring soon ({len(certs)}):\n"
                             + capped(certs))
+            if stream_issues:
+                warn.append(f"Streams not delivering ({len(stream_issues)}):\n"
+                            + capped(stream_issues))
             if warn:
-                self.set_status(f"{len(left_on)} left on, {len(certs)} certificate problem(s).",
-                                "error")
+                self.set_status(f"{len(left_on)} left on, {len(certs)} certificate problem(s), "
+                                f"{len(stream_issues)} stream problem(s).", "error")
                 messagebox.showwarning(APP_NAME, "\n\n".join(warn))
             else:
                 extra = f" ({len(unreachable)} not reachable)" if unreachable else ""
-                self.set_status(f"All clear: nothing left on, certificates OK{extra}.", "idle")
+                self.set_status(f"All clear: nothing left on, certificates and streams OK{extra}.",
+                                "idle")
                 self.toast.show("All clear", f"Checked {len(results)} devices: nothing left on, "
-                                             f"certificates OK{extra}.")
+                                             f"certificates and streams OK{extra}.")
             self.refresh_sidebar()
 
         self.run_in_background(work, done)

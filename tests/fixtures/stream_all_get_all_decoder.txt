@@ -1,0 +1,84 @@
+Stream ID               : 1
+Name                    : "CDN feed A"
+Configuration:
+  Address               : 192.0.2.10
+  UDP Port              : 5003
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  AES Encryption        : Off
+  Latency               : 125 ms
+  Stream Flipping       : Off
+Statistics:
+  State                 : STOPPED
+  Output                : Not Configured
+  Up Time               : 13m21s
+
+Stream ID               : 2
+Name                    : "CDN feed B"
+Configuration:
+  Address               : 192.0.2.20
+  UDP Port              : 5567
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  AES Encryption        : Off
+  Latency               : 200 ms
+  Stream Flipping       : Off
+Statistics:
+  State                 : STOPPED
+  Output                : Not Configured
+  Up Time               : 17h59m26s
+
+Stream ID               : 3
+Name                    : "Clean feed"
+Configuration:
+  Address               : 198.51.100.30
+  UDP Port              : 5516
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  AES Encryption        : On
+  Latency               : 125 ms
+  Stream Flipping       : Off
+Statistics:
+  State                 : STOPPED
+  Output                : Not Configured
+  Up Time               : 1m9s
+
+Stream ID               : 4
+Name                    : "SRT Ingest 2"
+Configuration:
+  Address               : 198.51.100.40
+  UDP Port              : 3222
+  Encapsulation         : TS-SRT
+  Mode                  : Caller
+  AES Encryption        : On
+  Latency               : 2000 ms
+  Stream Flipping       : Off
+Statistics:
+  State                 : CONNECTING
+  Output                : DECODER-1
+  Up Time               : 3d22h54m44s
+  Bitrate               : 0 kbps
+  Received Packets      : 61,025
+  Received Bytes        : 82,994,000
+  Received Errors       : 0
+  Last Received         : 1d15h6m51s ago
+  Stream PCR            : 0x0037131b4
+  MPEG2TS Lost Packets  : 0
+  Corrupted Frames      : 0
+  Pauses                : 0
+  Last Error            : 110 (Connection timed out)
+  Occurred              : 7s ago
+  Source Address        : (Unknown)
+  SRT :
+    Reconnections       : 3
+    AES Encryption      : Off
+    Lost Packets        : 4
+    Dropped Packets     : 0
+    Sent ACKs           : 25,082
+    Sent NAKs           : 11
+    Link Bandwidth      : 73,092 kbps
+    RTT                 : 43.774 ms
+    Local Buffer Level  : 1.960 sec
+    Latency             : 2 sec
+
+4 streams displayed.
