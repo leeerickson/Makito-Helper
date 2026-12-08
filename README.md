@@ -37,7 +37,7 @@ Other behaviour:
 
 ## Stream health
 
-Read-only - the app never starts, stops or changes a stream. It runs two show commands over SSH:
+Reading is read-only. It runs two show commands over SSH:
 
 - `stream all get all` on every unit (encoders and decoders)
 - `videnc all get all` on encoders (skipped on units known to be decoders)
@@ -55,6 +55,12 @@ How each line is judged:
 | **No input** (red) | a video encoder with `Input Present: No` |
 
 The **Streams** column in the device list sums this up (`2 live · 7.9 Mb/s`, `⚠ 1 connecting`, `✖ no input`, `stopped`) and sorts problems to the top. Check All lists every stream or encoder problem in its summary.
+
+### Starting and stopping a stream
+
+Select a stream in **Streams & Encoders** and click **Start** or **Stop** (or right-click it). The app asks first - stopping shows what the stream is carrying and where it goes, with a red **Stop stream** button - then sends `stream <id> start` or `stream <id> stop` (answering the unit's `(y,N)` question), reads the streams again and shows the new state. It uses the open session if HTTP is on, otherwise the saved password, or asks for one.
+
+Every request and its result go in the audit log with the Windows user, e.g. `stream 15 "9 PACK (JSC)" STOPPED by jsmith on PC-42 - now Stopped`.
 
 ## Working faster
 
@@ -130,7 +136,7 @@ If your firmware uses different commands (for example, if it needs `service http
 - **Passwords** are stored only in Windows Credential Manager (entries named `MakitoHelper`), never in files. Untick *Remember password* to delete them.
 - **Where files go:** settings, logs and saved host keys are kept next to the exe when that folder is writable (portable use). If it isn't (e.g. installed under Program Files) they go to `%APPDATA%\MakitoHelper`.
 - **Audit log:** `logs\MakitoHelper_YYYY-MM-DD.log` records which Windows user enabled or disabled HTTP on which device and when.
-- **Read-only stream checks:** `stream all get all` and `videnc all get all` only display settings and statistics; they are run on Enable, Check Status and Check All (`check_streams: false` turns the Check All part off).
+- **Stream checks** (`stream all get all`, `videnc all get all`) only display settings and statistics. The only commands that change a stream are `stream <id> start|stop`, sent after the user confirms, and logged with their Windows user name. Checks run on Enable, Check Status and Check All (`check_streams: false` turns the Check All part off).
 - **Network use:** SSH (22) to the devices, TCP checks of ports 80/443, ICMP ping, and a TLS handshake on 443 to read the certificate (it is read, not trusted). Nothing else.
 - **Version:** shown in the title bar and in the exe's *Properties > Details*.
 

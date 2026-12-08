@@ -532,15 +532,30 @@ class App:
         outer.pack_inner = True
         return outer
 
+    def ui_scale(self):
+        """Screen scaling (1.0 at 96 dpi, 1.5 at 150 %). Treeview widths are raw pixels while
+        fonts are in points, so column widths must be multiplied by this."""
+        if not hasattr(self, "_ui_scale"):
+            try:
+                self._ui_scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
+            except Exception:
+                self._ui_scale = 1.0
+        return self._ui_scale
+
     def make_tree(self, parent, columns, headings, widths, height=None, select="browse",
-                  show="tree headings"):
+                  show="tree headings", stretch=("#0",)):
         parent = getattr(parent, "inner", parent)
         tree = ttk.Treeview(parent, columns=columns, show=show,
                             style="Makito.Treeview", selectmode=select,
                             height=height or 10)
+        k = self.ui_scale()
+        head_font = tkfont.Font(family=FONT, size=9, weight="bold")
         for col, text, width in zip(("#0",) + tuple(columns), headings, widths):
             tree.heading(col, text=text, anchor="w")
-            tree.column(col, width=width, minwidth=30, stretch=(col == "#0"), anchor="w")
+            need = head_font.measure(text + " \u25b4") + 12   # never cut a heading off
+            w = max(int(width * k), need)
+            tree.column(col, width=w, minwidth=need if col not in stretch else int(60 * k),
+                        stretch=col in stretch, anchor="w")
         bar = ctk.CTkScrollbar(parent, command=tree.yview, width=12, height=40,
                                fg_color=THEME["display"], button_color=THEME["bezel"],
                                button_hover_color=THEME["muted"])
@@ -776,21 +791,41 @@ class App:
         head.pack(fill="x", padx=6, pady=(4, 2))
         ctk.CTkLabel(head, text="STREAMS & ENCODERS", font=(FONT, 10, "bold"),
                      text_color=THEME["muted"]).pack(side="left")
+        self.b_stream_stop = ctk.CTkButton(
+            head, text="Stop", width=74, height=26, font=(FONT, 12), state="disabled",
+            image=uw.icon("square", "red", 13), command=lambda: self.on_stream_action("stop"),
+            **self.secondary)
+        self.b_stream_stop.pack(side="right", padx=(6, 0))
+        self.b_stream_start = ctk.CTkButton(
+            head, text="Start", width=74, height=26, font=(FONT, 12), state="disabled",
+            image=uw.icon("play", "green", 13), command=lambda: self.on_stream_action("start"),
+            **self.secondary)
+        self.b_stream_start.pack(side="right", padx=(6, 0))
         self.ov_streams_note = ctk.CTkLabel(head, text="", font=(FONT, 11),
                                             text_color=THEME["faint"])
-        self.ov_streams_note.pack(side="right")
+        self.ov_streams_note.pack(side="right", padx=(0, 10))
         tf = ctk.CTkFrame(sp.inner, fg_color=THEME["display"])
         tf.pack(fill="both", expand=True)
         self.ov_streams, sbar = self.make_tree(
             tf, ("dest", "type", "state", "rate", "rtt", "lost", "err"),
             ("Stream", "Destination", "Type", "State", "Bitrate", "RTT", "Drops", "Last error"),
-            (156, 146, 84, 92, 70, 52, 52, 190), height=5, select="browse")
+            (170, 150, 96, 96, 74, 60, 56, 220), height=5, select="browse",
+            stretch=("err",))
+        xbar = ctk.CTkScrollbar(tf, orientation="horizontal", command=self.ov_streams.xview,
+                                height=12, fg_color=THEME["display"],
+                                button_color=THEME["bezel"], button_hover_color=THEME["muted"])
+        self.ov_streams.configure(xscrollcommand=xbar.set)
+        xbar.pack(side="bottom", fill="x")
         self.ov_streams.pack(side="left", fill="both", expand=True)
         sbar.pack(side="right", fill="y")
         self.ov_streams.tag_configure("bad", foreground=THEME["error"])
         self.ov_streams.tag_configure("warn", foreground="#ffb020")
         self.ov_streams.tag_configure("ok", foreground=THEME["ok"])
         self.ov_streams.tag_configure("idle", foreground=THEME["muted"])
+        self.ov_streams.bind("<<TreeviewSelect>>", lambda e: self.update_stream_buttons())
+        self.ov_streams.bind("<Button-3>", self.on_stream_menu)
+        self.ov_streams.bind("<Button-2>" if sys.platform == "darwin" else "<Control-Button-1>",
+                             self.on_stream_menu)
         return f
 
     def build_login(self):
@@ -969,6 +1004,8 @@ class App:
     def set_busy(self, busy):
         self.busy = busy
         self.refresh_buttons()
+        if hasattr(self, "b_stream_start"):
+            self.update_stream_buttons()
         self.root.configure(cursor="watch" if busy else "")
 
     def host(self):
@@ -1847,7 +1884,10 @@ class App:
 
     def render_streams(self, ip):
         t = self.ov_streams
+        keep = t.selection()
         t.delete(*t.get_children())
+        self.root.after_idle(lambda: (t.selection_set([i for i in keep if t.exists(i)]),
+                                      self.update_stream_buttons()))
         data = self.cfg["streams"].get(ip) if ip else None
         if not data:
             self.ov_streams_note.configure(
@@ -1869,7 +1909,7 @@ class App:
                 bits.append(f"{e['fps']:g} fps")
             if e.get("uptime"):
                 bits.append(f"up {e['uptime']}")
-            t.insert("", "end", text=f"  \u25b6 Video enc {e['id']}", values=(
+            t.insert("", "end", iid=f"e:{e['id']}", text=f"  \u25b6 Video enc {e['id']}", values=(
                 src, "H.264 enc", state, r, "",
                 "" if e.get("dropped") is None else f"{e['dropped']:.0f}",
                 "  \u00b7  ".join(bits)), tags=(elevel.get(e["health"], "idle"),))
@@ -1888,7 +1928,7 @@ class App:
                 err += f"  ({st['error_when']})"
             if st["health"] == "stopped":
                 err, rate, rtt = "", "", ""   # counters on a stopped stream are stale
-            t.insert("", "end", text=f"  {st['id']}  {st.get('name', '')}",
+            t.insert("", "end", iid=f"s:{st['id']}", text=f"  {st['id']}  {st.get('name', '')}",
                      values=(dest, kind, st.get("state", "").title(), rate, rtt, lost, err),
                      tags=(level.get(st["health"], "idle"),))
 
@@ -2688,6 +2728,114 @@ class App:
         self.cfg["streams"][ip] = {"list": [{k: st.get(k) for k in keep} for st in streams],
                                    "encoders": [{k: e.get(k) for k in ekeep} for e in encoders],
                                    "time": time.strftime("%Y-%m-%d %H:%M")}
+
+    # ---- start / stop a stream -------------------------------------------------
+    def selected_stream(self):
+        sel = self.ov_streams.selection()
+        ip = self.sel_ip()
+        if not sel or not sel[0].startswith("s:") or not ip:
+            return None
+        sid = sel[0][2:]
+        return next((st for st in self.device_streams(ip) if st["id"] == sid), None)
+
+    def update_stream_buttons(self):
+        st = self.selected_stream()
+        idle = st is not None and not self.busy
+        self.b_stream_start.configure(
+            state="normal" if idle and st["health"] == "stopped" else "disabled")
+        self.b_stream_stop.configure(
+            state="normal" if idle and st["health"] != "stopped" else "disabled")
+
+    def on_stream_menu(self, event):
+        row = self.ov_streams.identify_row(event.y)
+        if not row or not row.startswith("s:"):
+            return
+        self.ov_streams.selection_set(row)
+        self.ov_streams.focus(row)
+        st = self.selected_stream()
+        if not st:
+            return
+        m = tk.Menu(self.root, **self.ctx_opts)
+        stopped = st["health"] == "stopped"
+        m.add_command(label=f"  Start stream {st['id']}", image=uw.tk_icon("play", "green", 14),
+                      compound="left", command=lambda: self.on_stream_action("start"),
+                      state="normal" if stopped else "disabled")
+        m.add_command(label=f"  Stop stream {st['id']}", image=uw.tk_icon("square", "red", 14),
+                      compound="left", command=lambda: self.on_stream_action("stop"),
+                      state="disabled" if stopped else "normal")
+        m.add_separator()
+        m.add_command(label="  Refresh streams", image=uw.tk_icon("refresh-cw", "white", 14),
+                      compound="left", command=self.on_check_status)
+        m.tk_popup(event.x_root, event.y_root)
+
+    def on_stream_action(self, action):
+        """Start or stop the selected stream (`stream <id> start|stop`), then re-read."""
+        ip, st = self.sel_ip(), self.selected_stream()
+        if not st or self.busy:
+            return
+        label = self.label_for(ip)
+        what = f'stream {st["id"]} "{st.get("name", "")}"'
+        if action == "stop":
+            carrying = ""
+            if st["health"] == "live" and st.get("bitrate_kbps"):
+                carrying = f", carrying {st['bitrate_kbps'] / 1000:.1f} Mb/s"
+            dest = f" to {st['address']}:{st['port']}" if st.get("address") else ""
+            ok = messagebox.askyesno(
+                APP_NAME, f"Stop {what} on {label}?\n\nIt is {st.get('state', '').lower()}"
+                f"{carrying}{dest}. Whoever receives it loses the feed until it is started "
+                "again.", yes="Stop stream", no="Cancel", danger=True)
+        else:
+            ok = messagebox.askyesno(APP_NAME, f"Start {what} on {label}?",
+                                     yes="Start stream", no="Cancel")
+        if not ok:
+            return
+        creds = self.stream_creds(ip)
+        if creds is None:
+            user = self.cfg["users"].get(ip) or self.cfg.get("username", "admin")
+            pw = messagebox.askpassword(APP_NAME, f"Password for {user}@{ip}:")
+            if not pw:
+                return
+            creds = (user, pw)
+        cmd = f"stream {st['id']} {action}"
+        self.log(f"{action.upper()} {what} requested by {win_extras.who()}", ip)
+        self.set_status(f"{'Stopping' if action == 'stop' else 'Starting'} {what} on {label} ...",
+                        "busy")
+
+        def work():
+            d = self.active.get(ip)
+            sess = d["ssh"] if d and d.get("ssh") and d["ssh"].alive() else None
+            own = sess is None
+            if own:
+                sess = MakitoSession(ip, creds[0], creds[1], port=int(self.cfg["ssh_port"]),
+                                     log=lambda m: None, host_keys=self.host_keys)
+            try:
+                out = sess.run([cmd], check_errors=True, show=False)
+                return out, self.read_streams(ip, None, session=sess)
+            finally:
+                if own:
+                    sess.close(quiet=True)
+
+        def done(res, err):
+            if err:
+                self.log(f"{cmd} failed: {err}", ip)
+                self.set_status(f"Could not {action} {what}.", "error")
+                messagebox.showerror(APP_NAME, f"Could not {action} {what} on {label}:\n\n{err}")
+                return
+            out, result = res
+            self.store_streams(ip, result)
+            new = next((x for x in result[0] if x["id"] == st["id"]), None)
+            state = new.get("state", "?").title() if new else "?"
+            self.log(f"{what} {'STOPPED' if action == 'stop' else 'STARTED'} by "
+                     f"{win_extras.who()} - now {state}", ip)
+            self.set_status(f"{what} on {label}: {state}.", "idle")
+            self.save_soon()
+            self.update_row(ip)
+            if self.sel_ip() == ip:
+                self.render_streams(ip)
+            self.toast.show(f"Stream {st['id']} {'stopped' if action == 'stop' else 'started'}",
+                            f"{label}: now {state}")
+
+        self.run_in_background(work, done)
 
     def stream_problems(self, ip):
         out = []
