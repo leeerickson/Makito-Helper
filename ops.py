@@ -179,6 +179,8 @@ class OpsMixin:
         sub.entryconfigure(sub.index("end"), state="normal" if n == 1 else "disabled")
         m.add_cascade(label="  Streams", image=uw.tk_icon("play", "white", 16), compound="left",
                       menu=sub)
+        if n == 1:
+            item(m, "Change IP address\u2026", "refresh-cw", lambda: self.change_ip(ips[0]))
         item(m, "Back up configuration" + ("" if n == 1 else f" ({n})"), "archive",
              lambda: self.backup_devices(ips))
         item(m, "Reboot…" if n == 1 else f"Reboot {n} devices…", "rotate-ccw",
@@ -666,3 +668,140 @@ class OpsMixin:
         self.tool_button(bar, "Compare", "git-compare", compare)
         self.tool_button(bar, "Open folder", "folder-open", open_folder)
         fill()
+
+    # ---- change a unit's IP address ----------------------------------------------------
+    IP_KEYS = ("users", "names", "nicknames", "device_info", "net_info", "types", "streams")
+
+    def change_ip(self, old):
+        """The unit got a new address: move everything saved for it (nickname, groups,
+        password, SSH host key, history, backups) to the new IP, then check it is the same
+        unit (serial number)."""
+        if old in self.active or old in self.queue or old in getattr(self, "rebooting", {}):
+            H.messagebox.showinfo(H.APP_NAME, f"{self.label_for(old)} is busy (HTTP on, queued "
+                                              "or rebooting). Turn it off first, then change its "
+                                              "address.")
+            return
+        dns = self.cfg["names"].get(old, "")
+        guess = ""
+        if dns:
+            try:
+                guess = H.resolve_ip(dns)
+            except Exception:
+                guess = ""
+        msg = (f"Change the IP address of {self.label_for(old)}\n\nType the unit's new IP "
+               "address (or DNS name). Its nickname, groups, saved password, SSH host key, "
+               "stream history and backups move with it.")
+        if guess and guess != old:
+            msg += f"\n\nIts DNS name {dns} now points to {guess}."
+        d = uw.ThemedDialog(None, H.APP_NAME, msg, kind="question", entry=True, entry_show="",
+                            entry_label="New IP address",
+                            buttons=(("Cancel", False, "secondary"),
+                                     ("Change address", True, "primary")), cancel_value=False)
+        d.entry_var.set(guess if guess and guess != old else old)
+        d.entry.after(120, lambda: d.entry.select_range(0, "end"))
+        if not d.show():
+            return
+        text = (getattr(d, "text", None) or "").strip().split()
+        if not text or text[0] == old:
+            return
+        host = text[0]
+
+        def resolve():
+            return H.resolve_ip(host)
+
+        def resolved(new, err):
+            if err:
+                H.messagebox.showerror(H.APP_NAME, f'"{host}" is not an IP address or a name '
+                                                   f"that can be looked up.\n\n{err}")
+                return
+            if new == old:
+                return
+            if new in self.known_devices():
+                H.messagebox.showwarning(H.APP_NAME, f"{new} is already in the list as "
+                                                     f"{self.label_for(new)}.\n\nRemove that "
+                                                     "entry first if it is the same unit.")
+                return
+            self.move_ip(old, new, host if host != new else None)
+            self.verify_moved(old, new)
+
+        self.in_thread(resolve, resolved)
+
+    def move_ip(self, old, new, dns=None):
+        cfg = self.cfg
+        serial = self.serial(old)
+        for key in ("devices", "recent_ips", "favorites"):
+            lst = cfg.get(key, [])
+            if old in lst:
+                lst[lst.index(old)] = new
+        for members in cfg["groups"].values():
+            if old in members:
+                members[members.index(old)] = new
+        for key in self.IP_KEYS:
+            if old in cfg[key]:
+                cfg[key][new] = cfg[key].pop(old)
+        if dns:
+            cfg["names"][new] = dns
+        cfg["net_info"].pop(new, None)        # ports / ping were for the old address
+        user = cfg["users"].get(new) or cfg.get("username", "admin")
+        pw = win_extras.get_password(old, user)
+        if pw:
+            win_extras.save_password(new, user, pw)
+            win_extras.delete_password(old, user)
+        hk = self.host_keys.keys.pop(old, None)  # same unit, same SSH key
+        if hk:
+            self.host_keys.keys[new] = hk
+            self.host_keys.save()
+        from monitor import history_file
+        for src, dst in ((history_file(old), history_file(new)),
+                         (backup_dir(old), backup_dir(new))):
+            try:
+                if os.path.exists(src) and not os.path.exists(dst):
+                    os.replace(src, dst)
+            except OSError:
+                pass
+        self.multi.discard(old)
+        H.save_config(cfg)
+        self.log(f"IP address changed {old} → {new} by {win_extras.who()}"
+                 + (f" (serial {serial})" if serial else ""), new)
+        if self.sel == ("device", old) or self.sel_ip() == old:
+            self.select_device(new)
+        self.refresh_sidebar(now=True)
+        return serial
+
+    def verify_moved(self, old, new):
+        """Check the unit answers at its new address and is the same box (serial)."""
+        before = self.serial(new)
+        creds = self.stream_creds(new)
+        self.set_status(f"Checking {self.device_name(new)} at {new} …")
+
+        def done(res, err):
+            if err or not (res["ssh"] or res["ping"]["avg_ms"] is not None):
+                self.set_status(f"{self.device_name(new)}: address changed to {new} "
+                                "(not answering there yet).", "error")
+                H.messagebox.showwarning(H.APP_NAME, f"Address changed to {new}, but nothing "
+                                         f"answers there yet.\n\nCheck the address, or use "
+                                         f"Change IP address again to put back {old}.")
+                return
+            self.cfg["net_info"][new] = {"lines": self.net_lines(res)[0],
+                                         "time": time.strftime("%Y-%m-%d %H:%M")}
+            if "streams" in res:
+                self.store_streams(new, res["streams"])
+            H.save_config(self.cfg)
+            self.update_row(new)
+            self.show_device_info(new)
+            after = self.serial(new) if "streams" in res else ""
+            if before and after and before != after:
+                self.log(f"WARNING: {new} has serial {after}, but this device had {before}", new)
+                if H.messagebox.askyesno(
+                        H.APP_NAME, f"This looks like a different unit\n\n{new} reports serial "
+                        f"{after}, but {self.device_name(new)} had serial {before}.\n\nPut the "
+                        f"device back on {old}?", yes=f"Put back {old}", no="Keep new address",
+                        danger=True):
+                    self.move_ip(new, old)
+                return
+            same = f" Same unit (serial {after})." if after and after == before else ""
+            self.set_status(f"{self.device_name(new)} now at {new}.{same}", "idle")
+            self.toast.show("IP address changed", f"{self.device_name(new)}: {old} → {new}."
+                            + (same or " Answering at the new address."))
+
+        self.in_thread(lambda: self.probe(new, creds=creds), done)

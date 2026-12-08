@@ -106,6 +106,12 @@ Right-click a device (or several) > **Reboot...**. You confirm (with how many st
 
 Right-click a device (or several) > **Back up configuration** runs the read-only `... get all` commands in `backup_commands` (`haiversion`, `stream`, `videnc`, `audenc`, `viddec`, `auddec`; commands a unit doesn't have are skipped) and saves the **settings only** - statistics and counters are left out, so two backups compare cleanly. A new file is only saved when something changed. **Tools > Configuration backups...** lists them per device, shows one, and **Compare** shows what changed (one backup against the one before it, or any two), in red and green. *Compare with another device...* diffs two units, e.g. a working encoder against a broken one. Files are plain text in `backups\<ip>\`.
 
+## When a unit gets a new IP address
+
+Right-click the device > **Change IP address...** (or **Change IP...** on its Login tab) and type the new address. Everything saved for it moves to the new IP: nickname, groups, pin, saved password, SSH host key (so there's no "host key changed" warning), stream history and configuration backups. The app then checks the unit at its new address and compares the **serial number**: if a different unit answers there it warns you and offers to put the device back on its old address. The change is written to the audit log.
+
+If the device was added by DNS name, the dialog suggests the address the name points to now, and **Check All** flags devices that stopped answering SSH while their DNS name moved to a new IP ("probably a new IP address").
+
 ## Pinning devices
 
 Right-click > **Pin to top** puts a device (★) at the top of the list whatever the sort. Background checks can be limited to pinned devices.

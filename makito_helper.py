@@ -1083,6 +1083,11 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
                                         font=(FONT, 12), command=self.on_remove_ip,
                                         image=uw.icon("trash-2", "red", 14), **self.secondary)
         self.remove_btn.pack(side="right")
+        self.change_ip_btn = ctk.CTkButton(
+            opts, text="Change IP\u2026", width=110, height=28, font=(FONT, 12),
+            image=uw.icon("refresh-cw", "white", 14), **self.secondary,
+            command=lambda: self.sel_ip() in self.known_devices() and self.change_ip(self.sel_ip()))
+        self.change_ip_btn.pack(side="right", padx=(0, 8))
         return f
 
     def build_log(self):
@@ -2203,8 +2208,8 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
         t = self.ov_streams
         keep = t.selection()
         t.delete(*t.get_children())
-        self.root.after_idle(lambda: (t.selection_set([i for i in keep if t.exists(i)]),
-                                      self.update_stream_buttons()))
+        self.root.after_idle(lambda: t.winfo_exists() and t is self.ov_streams and (
+            t.selection_set([i for i in keep if t.exists(i)]), self.update_stream_buttons()))
         data = self.cfg["streams"].get(ip) if ip else None
         if not data:
             self.ov_streams_note.configure(
@@ -3352,6 +3357,19 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
                         self.set_status(f"Checking {label} \u2026 {done_n} of {len(ips)}")
                         frac = done_n / len(ips)
                         self.root.after(0, lambda f=frac: self.show_progress(f))
+                # unit not answering but its DNS name now points elsewhere: it was re-addressed
+                # (SSH, not ping: another device may have taken over the old address)
+                lost = [ip for ip, r in results.items()
+                        if self.cfg["names"].get(ip) and not r["ssh"]]
+
+                def where(ip):
+                    try:
+                        return ip, resolve_ip(self.cfg["names"][ip])
+                    except Exception:
+                        return ip, None
+                for ip, new in pool.map(where, lost):
+                    if new and new != ip:
+                        results[ip]["moved_to"] = new
             return [(ip, results[ip]) for ip in ips]
 
         def done(results, err):
@@ -3364,7 +3382,7 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
             now = time.strftime("%Y-%m-%d %H:%M")
             warn_days = int(self.cfg.get("cert_warn_days", 30))
             self.log(f"Status of {label}:")
-            left_on, certs, unreachable, stream_issues = [], [], [], []
+            left_on, certs, unreachable, stream_issues, moved = [], [], [], [], []
             for ip, res in results:
                 reachable = res["ssh"] or res["http"] or res["https"] or res["ping"]["avg_ms"]
                 if res["http"]:
@@ -3388,6 +3406,10 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
                         stream_issues.append(f"{self.label_for(ip)}: {p}")
                 if not reachable:
                     unreachable.append(ip)
+                if res.get("moved_to"):
+                    moved.append(f"{self.label_for(ip)} \u2192 DNS now says {res['moved_to']}")
+                    self.log(f"Not answering, and {self.cfg['names'][ip]} now resolves to "
+                             f"{res['moved_to']} - right-click > Change IP address", ip)
                 if res["http"] and ip not in self.active:
                     left_on.append(self.label_for(ip))
                 if level in ("bad", "warn"):
@@ -3411,6 +3433,9 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
             if stream_issues:
                 warn.append(f"Streams not delivering ({len(stream_issues)}):\n"
                             + capped(stream_issues))
+            if moved:
+                warn.append(f"Not answering - probably a new IP address ({len(moved)}). "
+                            "Right-click > Change IP address:\n" + capped(moved))
             if warn:
                 self.set_status(f"{len(left_on)} left on, {len(certs)} certificate problem(s), "
                                 f"{len(stream_issues)} stream problem(s).", "error")
