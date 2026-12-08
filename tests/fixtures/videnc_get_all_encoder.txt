@@ -1,0 +1,34 @@
+Encoder ID              : 1
+Name                    : "H.264 Video Encoder 1"
+Configuration:
+  Video Input           : BNC-1
+  Video Format          : Auto-Detect
+  Video Bitrate         : 6000 kbps
+  Output Resolution     : 1920x1080p
+  Closed Captioning     : On
+Statistics:
+  State                 : WORKING
+  Up Time               : 21h2m7s
+  Input Present         : Yes
+  Input Type            : SDI
+  Input Format          : 1280x720p59
+  Output Resolution     : 1920x1080p
+  Encoded Frame Rate    : 59.95
+  Dropped Frames        : 0
+  Encoded Bitrate       : 3,563 kbps
+  Encoder Resets        : 0
+  Encoder Load          : 34%
+  Closed Captioning     : Enabled
+  Timecode              : 14:40:38:41
+
+Encoder ID              : 2
+Name                    : "H.264 Video Encoder 2"
+Configuration:
+  Video Input           : BNC-2
+Statistics:
+  State                 : WORKING
+  Input Present         : No
+  Encoded Frame Rate    : 0
+  Dropped Frames        : 12
+  Encoded Bitrate       : 0 kbps
+  Encoder Load          : 3%

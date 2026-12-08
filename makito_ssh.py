@@ -328,6 +328,7 @@ class MakitoSession:
     def __init__(self, host, username, password, port=22, log=print, timeout=10.0,
                  host_keys=None):
         self.host, self.log, self.timeout = host, log, timeout
+        self._lock = threading.Lock()   # one command at a time on this shell
         log(f"Connecting to {host}:{port} ...")
         try:
             sock = socket.create_connection((host, port), timeout=5)
@@ -387,6 +388,10 @@ class MakitoSession:
         Raises MakitoError if a reply looks like an error (unless check_errors=False).
         show=False keeps the reply out of the log (it is still returned).
         """
+        with self._lock:
+            return self._run(commands, check_errors, show)
+
+    def _run(self, commands, check_errors, show):
         output_all = []
         chan, prompt, log = self.chan, self.prompt, self.log
         for cmd in commands:
@@ -428,6 +433,160 @@ class MakitoSession:
         self.transport = None
         if not quiet:
             self.log("Logged out of SSH.")
+
+
+# ---- streams -------------------------------------------------------------
+STREAM_COMMAND = "stream all get all"   # read-only; works on Makito decoders and encoders
+
+
+def _num(text):
+    """First number in a value like "73,092 kbps" or "43.774 ms" (None if none)."""
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", text or "")
+    return float(m.group(0).replace(",", "")) if m else None
+
+
+def parse_streams(text):
+    """Parse `stream all get all` into a list of dicts.
+
+    Each stream: {"id", "name", "config": {...}, "stats": {...}, "srt": {...}} plus
+    convenience fields: address, port, encapsulation, mode, aes, latency, state,
+    output, uptime, bitrate_kbps, lost, srt_lost, srt_dropped, rtt_ms,
+    reconnections, last_error, health ("live" | "connecting" | "stopped" | "error").
+    """
+    streams, cur, section = [], None, None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        m = re.match(r"^(\s*)([^:]+?)\s*:\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m.group(2).strip(), m.group(3).strip()
+        if key == "Stream ID":
+            cur = {"id": val, "name": "", "config": {}, "stats": {}, "srt": {}}
+            streams.append(cur)
+            section = None
+            continue
+        if cur is None:
+            continue
+        if val == "" and (key in ("Configuration", "Statistics") or re.match(r"SRT\b", key)):
+            # decoders print "SRT :", encoders "SRT v1.3.2:" (or "SRT v:" if never connected)
+            section = {"Configuration": "config", "Statistics": "stats"}.get(key, "srt")
+            continue
+        val = val.strip('"')
+        if key == "Name" and section is None:
+            cur["name"] = val
+        elif section:
+            cur[section][key] = val
+    for st in streams:
+        c, t, srt = st["config"], st["stats"], st["srt"]
+        st.update({
+            "address": c.get("Address", c.get("Destination Address", "")),
+            "port": c.get("UDP Port", c.get("Port", "")),
+            "encapsulation": c.get("Encapsulation", ""),
+            "mode": c.get("Mode", ""),
+            "aes": c.get("AES Encryption", ""),
+            "latency": c.get("Latency", c.get("Added Latency", srt.get("Latency", ""))),
+            "state": t.get("State", "").upper(),
+            "output": t.get("Output", ""),
+            "uptime": t.get("Up Time", ""),
+            "bitrate_kbps": _num(t.get("Bitrate")),
+            "lost": _num(t.get("MPEG2TS Lost Packets")),
+            "srt_lost": _num(srt.get("Lost Packets")),
+            "srt_dropped": _num(srt.get("Dropped Packets")),
+            "srt_resent": _num(srt.get("Resent Packets")),
+            "rtt_ms": _num(srt.get("RTT")),
+            "reconnections": _num(srt.get("Reconnections")),
+            "last_error": t.get("Last Error", ""),
+            "error_when": t.get("Occurred", ""),
+        })
+        state = st["state"]
+        if state in ("STOPPED", "", "DISABLED"):
+            st["health"] = "stopped"
+        elif state in ("CONNECTING", "LISTENING", "RECONNECTING", "WAITING"):
+            st["health"] = "connecting"
+        elif "ERROR" in state or "FAIL" in state:
+            st["health"] = "error"
+        elif (st["bitrate_kbps"] or 0) > 0:
+            st["health"] = "live"
+        else:
+            st["health"] = "connecting"  # running but no data flowing
+    return streams
+
+
+def stream_summary(streams):
+    """(short text, level) for a device's streams; level: ok | warn | bad | idle | none."""
+    if not streams:
+        return "", "none"
+    live = sum(1 for s in streams if s["health"] == "live")
+    trouble = [s for s in streams if s["health"] in ("connecting", "error")]
+    if trouble:
+        word = "error" if any(s["health"] == "error" for s in trouble) else "connecting"
+        return f"{len(trouble)} {word}", "bad" if word == "error" else "warn"
+    if live:
+        rate = sum(s["bitrate_kbps"] or 0 for s in streams if s["health"] == "live")
+        return (f"{live} live · {rate / 1000:.1f} Mb/s" if rate else f"{live} live"), "ok"
+    return "stopped", "idle"
+
+
+VIDENC_COMMAND = "videnc all get all"   # encoders only; decoders answer "command not found"
+
+
+def parse_encoders(text):
+    """Parse `videnc <n|all> get all` into a list of video-encoder dicts.
+
+    Each: {"id", "name", "config", "stats"} plus input, input_present, input_format,
+    resolution, state, uptime, fps, bitrate_kbps, dropped, resets, load, cc,
+    health ("ok" | "no_input" | "stopped" | "error").
+    """
+    encs, cur, section = [], None, None
+    for raw in text.splitlines():
+        m = re.match(r"^(\s*)([^:]+?)\s*:\s*(.*)$", raw.rstrip())
+        if not m:
+            continue
+        key, val = m.group(2).strip(), m.group(3).strip()
+        if key == "Encoder ID":
+            cur = {"id": val, "name": "", "config": {}, "stats": {}}
+            encs.append(cur)
+            section = None
+            continue
+        if cur is None:
+            continue
+        if val == "" and key in ("Configuration", "Statistics"):
+            section = "config" if key == "Configuration" else "stats"
+            continue
+        val = val.strip('"')
+        if key == "Name" and section is None:
+            cur["name"] = val
+        elif section:
+            cur[section][key] = val
+    for e in encs:
+        c, t = e["config"], e["stats"]
+        load = _num(t.get("Encoder Load"))
+        e.update({
+            "input": c.get("Video Input", ""),
+            "input_present": t.get("Input Present", "").lower().startswith("y"),
+            "input_format": t.get("Input Format", ""),
+            "resolution": t.get("Output Resolution", c.get("Output Resolution", "")),
+            "state": t.get("State", "").upper(),
+            "uptime": t.get("Up Time", ""),
+            "fps": _num(t.get("Encoded Frame Rate")),
+            "bitrate_kbps": _num(t.get("Encoded Bitrate")),
+            "dropped": _num(t.get("Dropped Frames")),
+            "resets": _num(t.get("Encoder Resets")),
+            "load": load,
+            "cc": t.get("Closed Captioning", ""),
+        })
+        state = e["state"]
+        if state in ("STOPPED", "", "DISABLED", "IDLE"):
+            e["health"] = "stopped"
+        elif "ERROR" in state or "FAIL" in state:
+            e["health"] = "error"
+        elif not e["input_present"]:
+            e["health"] = "no_input"
+        else:
+            e["health"] = "ok"
+    return encs
 
 
 # Lines of "haiversion" output worth showing so the tech can confirm the box.
