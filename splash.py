@@ -53,16 +53,21 @@ class Splash:
         x = (w.winfo_screenwidth() - W) // 2
         y = (w.winfo_screenheight() - H) // 3
         w.geometry(f"{W}x{H}+{x}+{y}")
-        inner = ctk.CTkFrame(w, fg_color=T["header"], corner_radius=0)
+        inner = ctk.CTkFrame(w, fg_color=T["side"] if haivision else T["header"],
+                             corner_radius=0)
         inner.pack(fill="both", expand=True, padx=1, pady=1)
 
         top = ctk.CTkFrame(inner, fg_color="transparent")
         top.pack(fill="x", padx=28, pady=(28, 0))
         self._imgs = []
         if haivision:
-            self._image(top, "haivision_logo.png", height=14, anchor="w")
-            ctk.CTkLabel(top, text="Makito Helper", font=(F, 26), text_color=T["text"],
-                         anchor="w").pack(anchor="w", pady=(4, 0))
+            mark = uw.wordmark("haivision_logo.png", 13, "#FFFFFF")
+            if mark:
+                ctk.CTkLabel(top, image=mark, text="").pack(anchor="w")
+            ctk.CTkLabel(top, text="Makito Helper", font=(F, 28), text_color=T["text"],
+                         anchor="w").pack(anchor="w", pady=(2, 0))
+            ctk.CTkLabel(top, text="FLEET CONTROL", font=(F, 13, "bold"),
+                         text_color=T["accent"], anchor="w").pack(anchor="w")
         else:
             row = ctk.CTkFrame(top, fg_color="transparent")
             row.pack(anchor="w")

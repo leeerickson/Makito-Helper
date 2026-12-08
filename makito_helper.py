@@ -195,45 +195,46 @@ THEMES["streaming_idiot"] = {
     "radius": 6,              # button corner radius
 }
 THEMES["haivision"] = {
-    # Haivision product UI (SRT Gateway / Makito web UI): charcoal panels, deep-blue
-    # navigation, Haivision blue for actions, green for streaming.
-    "bg": "#1b1e22",          # main work area
-    "header": "#111417",      # top bar
-    "display": "#15181c",     # inside panels and lists
-    "bezel": "#2e3339",       # panel frames
-    "control": "#24282d",     # buttons, inputs
-    "card": "#24282d",
-    "input": "#111417",
-    "border": "#363c43",
-    "divider": "#2a2f35",
-    "lavender": "#262b31",    # menus
-    "current": "#1b4f80",     # selected row
+    # Haivision Makito X4 web UI: neutral charcoal ground, lighter grey cards, slate-blue
+    # navigation, teal for whatever is active, green for healthy, blue for "running".
+    "bg": "#222327",          # page background
+    "header": "#1e1f23",      # top bar
+    "display": "#2c2d32",     # lists and tables (inner stat boxes)
+    "bezel": "#3a3b41",       # card frames
+    "control": "#34353b",     # buttons / cards
+    "card": "#34353b",
+    "input": "#2a2b30",       # dropdowns and text boxes
+    "border": "#5a5c63",
+    "divider": "#2f3035",
+    "lavender": "#34353b",    # menus
+    "current": "#2a5560",     # selected row (teal-tinted)
     "text": "#FFFFFF",
-    "muted": "#9aa4ae",
-    "body": "#d3d8dd",
-    "faint": "#858fa0",       # hints (5:1 on the background)
-    "accent": "#3d9cf0",      # Haivision blue for text, tabs, links (5.7:1)
-    "accent_hover": "#2f8ae0",
-    "accent_text": "#FFFFFF",
-    "accent_fill": "#1976d2", "accent_fill_hover": "#1565c0",   # buttons: white text 4.6:1
-    "pill": "#1976d2",        # the main action is a plain blue button
-    "pill_hover": "#1565c0",
-    "ok": "#43b649",          # streaming green
-    "busy": "#f2b705",        # alert yellow
-    "error": "#e5484d",
-    "idle": "#5f6973",
-    "hover": "#30353b",
-    "disabled_on_accent": "#7e9cb8",
-    "disabled_on_pill": "#7e9cb8",
-    "knob": "#e3e7eb",
+    "muted": "#a3a5ac",
+    "body": "#d8d9de",
+    "faint": "#93969e",       # hints (4.6:1 on lists, 5:1 on the page)
+    "accent": "#2ec5cc",      # Makito teal: active tab, chips, links
+    "accent_hover": "#27b0b6",
+    "accent_text": "#0f2327", # dark text on teal (7.7:1; white would be 2.1:1)
+    "accent_fill": "#2ec5cc", "accent_fill_hover": "#27b0b6",
+    "pill": "#2ec5cc",        # main action: teal button
+    "pill_hover": "#27b0b6",
+    "ok": "#5ad97a",          # memory-ring green
+    "busy": "#4d8fe8",        # running-card blue
+    "error": "#ff6b6b",
+    "idle": "#6b6d74",
+    "hover": "#404148",
+    "disabled_on_accent": "#3d6b6e",
+    "disabled_on_pill": "#3d6b6e",
+    "knob": "#e3e5e9",
     "warn": "#f2b705",
-    "pill_bad_bg": "#3b1d20", "pill_ok_bg": "#17331d", "pill_info_bg": "#13314d",
-    "side": "#0f2136",        # deep-blue navigation pane
-    "danger_hover": "#c93c41",
-    "radius": 3,
+    "pill_bad_bg": "#4a2629", "pill_ok_bg": "#1f3d2a", "pill_info_bg": "#1f3a4f",
+    "side": "#1f2c39",        # slate-blue navigation pane
+    "danger_hover": "#e85a5a",
+    "radius": 4,
 }
 THEME_NAMES = {"streaming_idiot": "Streaming Idiot", "haivision": "Haivision"}
-THEME = dict(THEMES["streaming_idiot"])
+DEFAULT_THEME = "haivision"
+THEME = dict(THEMES[DEFAULT_THEME])
 if sys.platform == "darwin":
     FONT, MONO = "Helvetica Neue", "Menlo"
 elif sys.platform.startswith("win"):
@@ -431,7 +432,7 @@ class App:
         self._selecting = False   # ignore tree events we caused ourselves
         self.multi = set()        # devices selected together in the list (Ctrl/Shift-click)
         self.lookup_job = None
-        THEME.update(THEMES.get(self.cfg.get("theme"), THEMES["streaming_idiot"]))
+        THEME.update(THEMES.get(self.cfg.get("theme"), THEMES[DEFAULT_THEME]))
         T = THEME
 
         root.title(APP_TITLE)
@@ -504,31 +505,31 @@ class App:
         header.pack(fill="x")
         header.pack_propagate(False)
         self.build_theme_picker(header)
-        if self.cfg.get("theme") == "haivision":
+        if (self.cfg.get("theme") or DEFAULT_THEME) == "haivision":
             self.build_header_haivision(header)
         else:
             self.build_header_si(header)
         ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0).pack(fill="x")
 
     def build_header_haivision(self, header):
-        """Haivision product lockup: wordmark over the product name, like SRT Gateway."""
+        """Makito web UI lockup: white HAIVISION wordmark, product name, teal role line."""
         T = THEME
         lock = ctk.CTkFrame(header, fg_color="transparent")
-        lock.pack(side="left", padx=(22, 0), pady=(12, 10))
-        try:
-            img = Image.open(resource_path(os.path.join("assets", "haivision_logo.png")))
-            h = 12
-            self.logo_img = ctk.CTkImage(img, size=(int(img.width * h / img.height), h))
-            ctk.CTkLabel(lock, image=self.logo_img, text="", height=h).pack(anchor="w")
-        except Exception:
-            ctk.CTkLabel(lock, text="HAIVISION", font=(FONT, 10, "bold"),
-                         text_color=T["accent"], height=12).pack(anchor="w")
+        lock.pack(side="left", padx=(22, 0), pady=(8, 6))
+        self.logo_img = uw.wordmark("haivision_logo.png", 11, "#FFFFFF")
+        if self.logo_img:
+            ctk.CTkLabel(lock, image=self.logo_img, text="", height=11).pack(anchor="w")
+        else:
+            ctk.CTkLabel(lock, text="HAIVISION", font=(FONT, 10, "bold"), text_color=T["text"],
+                         height=11).pack(anchor="w")
         line = ctk.CTkFrame(lock, fg_color="transparent")
-        line.pack(anchor="w", pady=(2, 0))
+        line.pack(anchor="w")
         ctk.CTkLabel(line, text="Makito Helper", font=(FONT, 22), text_color=T["text"],
                      height=28).pack(side="left")
         ctk.CTkLabel(line, text=f"  v{__version__}", font=(FONT, 10), text_color=T["muted"],
                      height=28, anchor="s").pack(side="left", anchor="s", pady=(0, 4))
+        ctk.CTkLabel(lock, text="FLEET CONTROL", font=(FONT_SEMI, 11, "bold"),
+                     text_color=T["accent"], height=14).pack(anchor="w")
         ctk.CTkLabel(header, text="Makito web UI on when you need it, off when you don't.",
                      font=(FONT, 11), text_color=T["faint"]).pack(side="right", padx=20)
 
@@ -536,7 +537,7 @@ class App:
         T = THEME
         names = list(THEME_NAMES.values())
         self.theme_var = tk.StringVar(
-            value=THEME_NAMES.get(self.cfg.get("theme"), THEME_NAMES["streaming_idiot"]))
+            value=THEME_NAMES.get(self.cfg.get("theme"), THEME_NAMES[DEFAULT_THEME]))
         box = ctk.CTkFrame(header, fg_color="transparent")
         box.pack(side="right", padx=(0, 16))
         ctk.CTkLabel(box, text="Theme", text_color=T["muted"], font=(FONT, 11)).pack(
@@ -550,7 +551,7 @@ class App:
 
     def on_theme_changed(self, label):
         key = next(k for k, v in THEME_NAMES.items() if v == label)
-        if key == (self.cfg.get("theme") or "streaming_idiot"):
+        if key == (self.cfg.get("theme") or DEFAULT_THEME):
             return
         self.cfg["theme"] = key
         self._save_now()
@@ -3301,7 +3302,8 @@ def main():
     root._hold_titlebar = True      # see ui_widgets.dark_titlebar
     use_bundled_fonts(root)
     theme = load_config().get("theme")
-    THEME.update(THEMES.get(theme, THEMES["streaming_idiot"]))
+    theme = theme if theme in THEMES else DEFAULT_THEME
+    THEME.update(THEMES[theme])
     try:
         sp = splash.Splash(root, APP_NAME, __version__, haivision=(theme == "haivision"))
     except Exception:

@@ -125,6 +125,22 @@ def _icon_image(name, color):
     return Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
 
 
+def wordmark(file, height, color):
+    """CTkImage of a logo in assets/, recoloured (keeps its alpha), e.g. a white wordmark."""
+    key = ("wordmark", file, height, color)
+    if key not in _icon_cache:
+        try:
+            src = Image.open(resource_path(os.path.join("assets", file))).convert("RGBA")
+            rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+            img = Image.new("RGBA", src.size, rgb + (0,))
+            img.putalpha(src.getchannel("A"))
+            w = int(src.width * height / src.height)
+            _icon_cache[key] = ctk.CTkImage(img, size=(w, height))
+        except Exception:
+            _icon_cache[key] = None
+    return _icon_cache[key]
+
+
 def icon(name, color="white", size=16):
     """CTkImage of a bundled Lucide icon, e.g. icon("power", "white")."""
     key = (name, color, size, THEME.get("accent"))
