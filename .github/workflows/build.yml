@@ -1,4 +1,4 @@
-name: Build Windows exe
+name: Build Windows exe and Mac app
 
 on:
   push:
@@ -29,8 +29,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Parser tests
+        run: python tests/test_parsers.py
       - run: python make_version_file.py
-      - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data customtkinter --add-data "assets;assets" --hidden-import keyring.backends.Windows --version-file version_info.txt --icon assets/app_icon.ico --name MakitoHelper makito_helper.py
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --collect-data customtkinter --add-data "assets;assets" --hidden-import keyring.backends.Windows --version-file version_info.txt --icon assets/app_icon.ico --splash assets/splash_boot.png --name MakitoHelper makito_helper.py
 
       # ---- Code signing (runs only when the matching repository secrets exist) ----
       # Option A - Microsoft Trusted Signing (Azure). Secrets:
@@ -117,3 +119,35 @@ jobs:
           git add release/MakitoHelper.exe
           git commit -m "Build MakitoHelper.exe [skip ci]" || exit 0
           git push origin HEAD:${GITHUB_REF_NAME}
+
+  # Unsigned Mac build (an .app in a zip). macOS asks to confirm the first start:
+  # right-click the app > Open. Not committed to the branch; download it from the run.
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Parser tests
+        run: python tests/test_parsers.py
+      - name: Build Makito Helper.app
+        run: python -m PyInstaller --noconfirm --windowed --collect-data customtkinter --add-data "assets:assets" --hidden-import keyring.backends.macOS --icon assets/app_icon.png --osx-bundle-identifier com.streamingidiot.makitohelper --name "Makito Helper" makito_helper.py
+      - name: Self-test the app
+        run: |
+          "dist/Makito Helper.app/Contents/MacOS/Makito Helper" --selftest "$PWD/selftest.json"
+          cat selftest.json
+      - name: Zip the app
+        run: ditto -c -k --keepParent "dist/Makito Helper.app" MakitoHelper-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MakitoHelper-mac
+          path: MakitoHelper-mac.zip
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5 6; do gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$GITHUB_REF_NAME" MakitoHelper-mac.zip --clobber

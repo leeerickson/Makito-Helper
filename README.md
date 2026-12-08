@@ -12,11 +12,24 @@ The app follows the **Streaming Idiot style guide** (SI plugin family): the purp
 
 Bundled assets: Inter (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
 
+## Startup
+
+Double-clicking the exe shows an *Opening...* card straight away (while Windows unpacks the one-file exe), then a splash in your theme with a progress bar and what is loading: settings, window, device list, log and saved host keys, the Windows password store, and your saved devices. The main window appears when it's ready.
+
+## Themes
+
+Pick a theme from the **Theme** menu at the top right:
+
+- **Haivision** (default) - styled like the Makito X4 web UI: charcoal background, grey cards, a slate-blue device pane, teal for active items and buttons, and the white HAIVISION wordmark.
+- **Streaming Idiot** - the SI broadcast-tools look (navy, golden yellow, peach action pill).
+
+It switches straight away without restarting; devices that are on stay on. The choice is saved as `theme` in `makito_helper.json` (`haivision` or `streaming_idiot`).
+
 ## How it works
 
 The window has two panes:
 
-- **Left - your devices and groups.** Every saved device is listed with a status dot (green = HTTP on, amber = switching, red = problem, grey = idle), its nickname, an ENC/DEC badge, DNS name and IP, and its auto-off countdown or a certificate warning. Filter with **All / Encoders / Decoders**, or type in the search box. Typing a new IP or DNS name and pressing Enter starts **Add device**. Groups are listed below with how many members are on.
+- **Left - your devices and groups.** Every saved device is listed with a status dot (green = HTTP on, amber = switching, red = problem, grey = idle), its nickname, an ENC/DEC badge, DNS name and IP, and its auto-off countdown or a certificate warning. Filter with **All / Encoders / Decoders / Problems**, or type in the search box. Typing a new IP or DNS name and pressing Enter starts **Add device**. Groups are listed below with how many members are on.
 - **Right - the selected device (or group).**
   - The main button changes with the state: **Enable HTTP & Open** when it is off, **Open Web Page** when it is on. Next to it: **Disable HTTP** and **Check Status**.
   - **Overview** tab: model, part number, serial and firmware (read with `haiversion` on connect) beside ports, ping, hop count and HTTPS certificate expiry (from **Check Status**).
@@ -37,10 +50,12 @@ Other behaviour:
 
 ## Stream health
 
-Read-only - the app never starts, stops or changes a stream. It runs two show commands over SSH:
+Reading is read-only. It runs two show commands over SSH:
 
 - `stream all get all` on every unit (encoders and decoders)
 - `videnc all get all` on encoders (skipped on units known to be decoders)
+- `viddec all get all` on decoders (skipped on encoders) - **decoder health**; the field names were written without real decoder output, so check them against your units (`viddec_command` changes the command)
+- `haiversion` (`info_command`), so the **Device** card, the ENC/DEC type and the firmware are filled in by Check Status and Check All too, without enabling HTTP
 
 When: on **Enable HTTP** (same login, before HTTP starts), on **Check Status**, and on **Check All**. Check Status and Check All need the password - the open session if the device is on, otherwise a saved password (or the one typed in the Login tab). Devices without one just get the network checks.
 
@@ -53,15 +68,55 @@ How each line is judged:
 | **Error** (red) | the state contains `ERROR` or `FAIL` |
 | **Stopped** (grey) | `STOPPED` - bitrate/RTT are hidden because the Makito keeps the last run's counters |
 | **No input** (red) | a video encoder with `Input Present: No` |
+| **No signal** (red) | a video decoder whose state says it is waiting / starved / has no stream |
 
-The **Streams** column in the device list sums this up (`2 live · 7.9 Mb/s`, `⚠ 1 connecting`, `✖ no input`, `stopped`) and sorts problems to the top. Check All lists every stream or encoder problem in its summary.
+Hover over a row for everything about it (full last error, latency, AES, counters). The **Streams** column in the device list sums this up (`2 live · 7.9 Mb/s`, `⚠ 1 connecting`, `✖ no input`, `stopped`) and sorts problems to the top. Check All lists every stream or encoder problem in its summary.
+
+### Starting and stopping a stream
+
+Select a stream in **Streams & Encoders** and click **Start** or **Stop** (or right-click it). The app asks first - stopping shows what the stream is carrying and where it goes, with a red **Stop stream** button - then sends `stream <id> start` or `stream <id> stop` (answering the unit's `(y,N)` question), reads the streams again and shows the new state. It uses the open session if HTTP is on, otherwise the saved password, or asks for one.
+
+Every request and its result go in the audit log with the Windows user, e.g. `stream 15 "9 PACK (JSC)" STOPPED by jsmith on PC-42 - now Stopped`. Stopping asks for an optional **reason**, which is logged too (turn the box off in **Tools**).
+
+To start or stop streams on **several devices** at once, select them (or a group's members), right-click > **Streams** > *Start stopped streams* / *Stop running streams*. You get one confirmation with how many are live and how much they carry, and one summary at the end.
+
+### Stream history
+
+Every stream read (Enable, Check Status, Check All, background checks) saves one sample per stream: state, bitrate, RTT and lost packets. Right-click a stream > **History...** (or **Tools > Stream history**) for a chart of bitrate and RTT over the last 6 hours to 14 days, with a health strip underneath (green healthy, amber connecting, red error / no input, grey stopped) and the value under the mouse. **Save CSV...** exports it. Kept for `history_days` (14) in `history\` next to the settings. For a regular history, turn on background checks.
+
+## Tools menu
+
+**Tools** (top right) has:
+
+- **Find a feed...** (Ctrl+G) - search every device's streams by name, destination address, port or input; double-click to jump to it.
+- **Firmware report...** - devices grouped by firmware version (older versions in amber), with model; **Read missing** checks the ones not read yet; **Save CSV...**.
+- **Certificates...** - every device's HTTPS certificate, soonest expiry first, with **Check now** for full details (subject, issuer, dates) and how to renew.
+- **Fleet report (HTML / PDF)...** - one page with totals and every device (type, model, firmware, HTTP, streams, certificate, problems), opened in your browser; use *Print > Save as PDF* for a PDF. **Fleet report (CSV)...** has the same in a spreadsheet.
+- **Stream history...** and **Configuration backups...** - see below.
+- **Background checks...** - check devices every 5 minutes to 4 hours while the app is open (all devices or just pinned ones). A Windows notification appears only when a **new** problem shows up (HTTP left on, certificate, stream down, no input); every run goes in the log.
+- **Shared device list...** - point the app at a CSV or JSON file on a network share. At every start it adds new devices and updates nicknames, types and groups from it (it never deletes yours); **Publish my list** writes yours to it. Passwords are never shared.
+- **Read-only mode** - blocks stream start/stop and reboot (HTTP on/off still works). Shown as a READ-ONLY chip in the header.
+- **Ask for a reason when stopping / rebooting**.
+
+## Reboot
+
+Right-click a device (or several) > **Reboot...**. You confirm (with how many streams are live) and can give a reason; the app sends `reboot` (`reboot_command`, answering the `(y,N)` question), waits for the unit to go down and answer SSH again (up to `reboot_wait_s`, 7 minutes), then reads its streams and logs how long it took (`REBOOTED - back after 2:31, 3 stream(s) live`). The list shows *rebooting...* meanwhile. Up to 8 devices reboot in parallel. Check the reboot command on one unit first.
+
+## Configuration backups
+
+Right-click a device (or several) > **Back up configuration** runs the read-only `... get all` commands in `backup_commands` (`haiversion`, `stream`, `videnc`, `audenc`, `viddec`, `auddec`; commands a unit doesn't have are skipped) and saves the **settings only** - statistics and counters are left out, so two backups compare cleanly. A new file is only saved when something changed. **Tools > Configuration backups...** lists them per device, shows one, and **Compare** shows what changed (one backup against the one before it, or any two), in red and green. *Compare with another device...* diffs two units, e.g. a working encoder against a broken one. Files are plain text in `backups\<ip>\`.
+
+## Pinning devices
+
+Right-click > **Pin to top** puts a device (★) at the top of the list whatever the sort. Background checks can be limited to pinned devices.
 
 ## Working faster
 
 - **Select several devices** with Ctrl-click / Shift-click (Ctrl+A for all shown); a bar appears with **Enable / Disable / Check** for just those devices.
-- **Right-click** a device (or a selection) for Enable & Open, Open web page, Disable, Check status, Copy IP address, **Add to group** (or a new group with the selection) and Remove.
+- **Right-click** a device (or a selection) for Enable & Open, Open web page, Disable, Check status, Copy IP address, **Pin to top**, **Streams**, **Back up configuration**, **Reboot**, **Add to group** (or a new group with the selection) and Remove.
 - **Sort** the device list by clicking a column heading - Device, IP, Type, **Streams** (problems first), **Cert** (days left; `⚠` = expiring soon, `✖` = expired) or State.
-- **Keyboard:** Ctrl+F search, Enter enable/open the selection, F5 check status, Delete remove, Esc clear the search.
+- **Problems** filter (above the list) shows only devices that need a look: stream down or no input, certificate expiring, HTTP left on, or a failed switch.
+- **Keyboard:** Ctrl+F search, Ctrl+G find a feed, Enter enable/open the selection, F5 check status, Delete remove, Esc clear the search.
 - Hover over buttons and list cells for **tooltips**; routine successes appear as a small notice in the corner, errors still pop up. A progress bar shows group operations, Check All and imports.
 
 ## Large fleets
@@ -97,7 +152,8 @@ Saved devices stay in the list until you remove them (Login tab > **Remove from 
 ## Getting the .exe
 
 - **From GitHub (recommended):** open the repository's **Releases** page and download `MakitoHelper.exe` from the latest release.
-- **Latest development build:** `release/MakitoHelper.exe` on the branch, or the `MakitoHelper` artifact of a *Build Windows exe* run on the Actions tab.
+- **Latest development build:** `release/MakitoHelper.exe` on the branch, or the `MakitoHelper` artifact of a build run on the Actions tab.
+- **Mac:** each build run also makes an unsigned `MakitoHelper-mac` artifact (a zipped `Makito Helper.app`; attached to releases too). The first time, right-click the app > **Open**. Passwords go to the macOS Keychain.
 - **Build it yourself on Windows:** install Python 3.10+ and run `build.bat`. The file ends up at `dist\MakitoHelper.exe`.
 - **Run from source:** `pip install -r requirements.txt` then `python makito_helper.py`.
 
@@ -115,7 +171,20 @@ The app saves `makito_helper.json` next to the exe (or in `%APPDATA%\MakitoHelpe
 | `cert_warn_days` | `30` | Warn when the HTTPS certificate expires within this many days |
 | `max_parallel` | `8` | How many devices are switched on at the same time; the rest wait in a queue (Enable Group, many enables) |
 | `check_parallel` | `32` | How many devices Check All / Disable Group check at the same time (16 when it also logs in to read streams) |
+| `theme` | `haivision` | `haivision` or `streaming_idiot` (also on the Theme menu) |
 | `check_streams` | `true` | Check All also reads streams and encoders on devices with a saved password |
+| `viddec_command` | `viddec all get all` | Decoder health command (`""` to skip) |
+| `reboot_command` | `reboot` | Sent by **Reboot** |
+| `reboot_wait_s` | `420` | How long to wait for a rebooted unit to answer SSH again |
+| `ask_reason` | `true` | Ask for an optional reason on Stop stream and Reboot |
+| `read_only` | `false` | Read-only mode (also on the Tools menu) |
+| `auto_check_minutes` | `0` | Background checks every N minutes (0 = off) |
+| `auto_check_scope` | `all` | `all` or `favorites` (pinned devices) |
+| `notify_problems` | `true` | Windows notification when a background check finds a new problem |
+| `history_days` | `14` | Days of stream history kept |
+| `shared_list` | `""` | Path of the shared device list (CSV or JSON) |
+| `backup_commands` | see above | Commands saved by **Back up configuration** |
+| `favorites` | `[]` | Pinned devices |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.
 
@@ -130,7 +199,9 @@ If your firmware uses different commands (for example, if it needs `service http
 - **Passwords** are stored only in Windows Credential Manager (entries named `MakitoHelper`), never in files. Untick *Remember password* to delete them.
 - **Where files go:** settings, logs and saved host keys are kept next to the exe when that folder is writable (portable use). If it isn't (e.g. installed under Program Files) they go to `%APPDATA%\MakitoHelper`.
 - **Audit log:** `logs\MakitoHelper_YYYY-MM-DD.log` records which Windows user enabled or disabled HTTP on which device and when.
-- **Read-only stream checks:** `stream all get all` and `videnc all get all` only display settings and statistics; they are run on Enable, Check Status and Check All (`check_streams: false` turns the Check All part off).
+- **Stream checks and backups** (`haiversion`, `stream / videnc / viddec / audenc / auddec ... get all`) only display settings and statistics. The only commands that change anything are `stream <id> start|stop` and `reboot`, sent after the user confirms, and logged with their Windows user name and optional reason.
+- **Policy file:** IT can lock settings with `policy.json` next to the exe or in `%ProgramData%\MakitoHelper\` - e.g. `{"read_only": true, "require_reason": true, "allow_http": true, "shared_list": "\\\\server\\share\\makito.csv", "reboot_command": "reboot"}`. Locked settings are greyed out in the app.
+- **Background checks** only run while the app is open and use the same read-only checks as Check All. Checks run on Enable, Check Status and Check All (`check_streams: false` turns the Check All part off).
 - **Network use:** SSH (22) to the devices, TCP checks of ports 80/443, ICMP ping, and a TLS handshake on 443 to read the certificate (it is read, not trusted). Nothing else.
 - **Version:** shown in the title bar and in the exe's *Properties > Details*.
 

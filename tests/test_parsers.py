@@ -30,11 +30,6 @@ def test_ping():
     assert parse_ping("Reply from 1.2.3.4: bytes=32 time=3ms TTL=61\n(0% loss)", 1)["hops"] == 3
 
 
-if __name__ == "__main__":
-    test_streams_decoder()
-    test_ping()
-    print("all parser tests passed")
-
 
 def test_encoder_streams():
     from makito_ssh import parse_streams, stream_summary
@@ -58,7 +53,28 @@ def test_videnc():
     assert parse_encoders("-sh: videnc: command not found") == []
 
 
+def test_viddec():
+    # Field names are a best guess (no real decoder output yet) - see the fixture name.
+    from makito_ssh import parse_decoders
+    d = parse_decoders(open(os.path.join(HERE, "fixtures", "viddec_get_all_decoder_GUESSED.txt")).read())
+    assert [x["health"] for x in d] == ["ok", "no_input"], d
+    assert d[0]["input"] == "4" and d[0]["bitrate_kbps"] == 7812 and d[0]["fps"] == 59.94
+    assert d[0]["resolution"] == "1920x1080i" and d[1]["dropped"] == 14
+    assert parse_decoders("-sh: viddec: command not found") == []
+
+
+def test_config_only():
+    from makito_ssh import config_only
+    text = open(os.path.join(HERE, "fixtures", "stream_all_get_all_encoder.txt")).read()
+    c = config_only(text)
+    assert "UDP Port" in c and "Added Latency" in c and "Audio (\"Audio Encoder 0\":0)" in c
+    assert "Statistics" not in c and "Resent Packets" not in c and "Source Port" not in c
+    assert c.count("Stream ID") == 3
+
+
 if __name__ == "__main__":
-    test_encoder_streams()
-    test_videnc()
-    print("encoder parser tests passed")
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+    print("all parser tests passed")
+

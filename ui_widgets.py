@@ -47,9 +47,14 @@ def load_fonts():
     return False
 
 
-def dark_titlebar(window, caption="#23213d"):
+def dark_titlebar(window, caption=None):
     """Ask Windows to draw this window's title bar dark (and in our colour on Win 11)."""
     if not sys.platform.startswith("win"):
+        return
+    if getattr(window, "_hold_titlebar", False):
+        # The main window is still hidden behind the startup splash: the withdraw /
+        # deiconify below would show it half-built, so try again once it's shown.
+        window.after(150, lambda: dark_titlebar(window, caption))
         return
     try:
         import ctypes
@@ -59,6 +64,7 @@ def dark_titlebar(window, caption="#23213d"):
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (newer / older Windows 10)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), 4) == 0:
                 break
+        caption = caption or THEME.get("bg", "#23213d")
         r, g, b = (int(caption[i:i + 2], 16) for i in (1, 3, 5))
         color = ctypes.c_int(r | (g << 8) | (b << 16))  # COLORREF 0x00BBGGRR
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)  # Win 11
@@ -69,15 +75,22 @@ def dark_titlebar(window, caption="#23213d"):
         pass
 
 
+_app_icon_img = None
+
+
 def set_app_icon(window):
     """Window / taskbar icon (CustomTkinter would otherwise show its own)."""
     try:
         if sys.platform.startswith("win"):
             window.iconbitmap(resource_path(os.path.join("assets", "app_icon.ico")))
         else:
-            img = tk.PhotoImage(file=resource_path(os.path.join("assets", "app_icon.png")))
-            window.iconphoto(True, img)
-            window._app_icon_ref = img
+            # Load once and register as the default for every window: creating and
+            # registering a new image for each popup leaked ~300 KB per window.
+            global _app_icon_img
+            if _app_icon_img is None:
+                _app_icon_img = tk.PhotoImage(
+                    file=resource_path(os.path.join("assets", "app_icon.png")))
+                window.iconphoto(True, _app_icon_img)
     except Exception:
         pass
 
@@ -93,12 +106,47 @@ def style_window(window):
 _icon_cache = {}
 
 
-def icon(name, color="white", size=16):
-    """CTkImage of a bundled Lucide icon, e.g. icon("power", "white")."""
-    key = (name, color, size)
+THEMED_ICON = {"accent": "accent", "navy": "accent_text"}   # follow the current theme
+
+
+def _icon_image(name, color):
+    """PIL image of a bundled icon. 'accent' / 'navy' (and any '#rrggbb') are tinted from
+    the white icon at run time so they match whichever theme is active."""
+    hexcol = THEME.get(THEMED_ICON[color]) if color in THEMED_ICON else None
+    if color.startswith("#"):
+        hexcol = color
+    if hexcol:
+        white = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_white.png")))
+        white = white.convert("RGBA")
+        rgb = tuple(int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+        img = Image.new("RGBA", white.size, rgb + (0,))
+        img.putalpha(white.getchannel("A"))
+        return img
+    return Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+
+
+def wordmark(file, height, color):
+    """CTkImage of a logo in assets/, recoloured (keeps its alpha), e.g. a white wordmark."""
+    key = ("wordmark", file, height, color)
     if key not in _icon_cache:
         try:
-            img = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+            src = Image.open(resource_path(os.path.join("assets", file))).convert("RGBA")
+            rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+            img = Image.new("RGBA", src.size, rgb + (0,))
+            img.putalpha(src.getchannel("A"))
+            w = int(src.width * height / src.height)
+            _icon_cache[key] = ctk.CTkImage(img, size=(w, height))
+        except Exception:
+            _icon_cache[key] = None
+    return _icon_cache[key]
+
+
+def icon(name, color="white", size=16):
+    """CTkImage of a bundled Lucide icon, e.g. icon("power", "white")."""
+    key = (name, color, size, THEME.get("accent"))
+    if key not in _icon_cache:
+        try:
+            img = _icon_image(name, color)
             _icon_cache[key] = ctk.CTkImage(light_image=img, dark_image=img, size=(size, size))
         except Exception:
             _icon_cache[key] = None
@@ -107,11 +155,11 @@ def icon(name, color="white", size=16):
 
 def tk_icon(name, color="white", size=16):
     """Plain tk.PhotoImage (for tk.Menu items)."""
-    key = ("tk", name, color, size)
+    key = ("tk", name, color, size, THEME.get("accent"))
     if key not in _icon_cache:
         try:
             from PIL import ImageTk
-            img = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+            img = _icon_image(name, color)
             _icon_cache[key] = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
         except Exception:
             _icon_cache[key] = None
@@ -130,7 +178,7 @@ class ThemedDialog:
 
     def __init__(self, parent, app_name, message, title=None, subtitle=None, kind="info",
                  buttons=(("OK", True, "primary"),), mono=None, entry=False, default=None,
-                 cancel_value=None):
+                 cancel_value=None, entry_show="\u2022", entry_label=None, entry_required=False):
         T = THEME
         self.value = cancel_value
         self.cancel_value = cancel_value
@@ -174,23 +222,28 @@ class ThemedDialog:
                          anchor="w", justify="left", wraplength=400).pack(anchor="w",
                                                                            pady=(8 if title else 0, 0))
         self.entry = None
+        self.entry_required = entry_required
         if entry:
+            if entry_label:
+                ctk.CTkLabel(txt, text=entry_label, font=(FONT, 11), text_color=T["muted"],
+                             anchor="w").pack(anchor="w", pady=(10, 0))
             self.entry_var = tk.StringVar()
-            self.entry = ctk.CTkEntry(txt, textvariable=self.entry_var, show="•", height=34,
+            self.entry = ctk.CTkEntry(txt, textvariable=self.entry_var, show=entry_show, height=34,
                                       width=300, corner_radius=3, border_width=1,
                                       fg_color=T["input"], border_color=T["border"],
                                       text_color=T["text"], font=(FONT, 13))
-            self.entry.pack(anchor="w", pady=(10, 0))
+            self.entry.pack(anchor="w", pady=(4 if entry_label else 10, 0))
 
         bar = ctk.CTkFrame(self.win, fg_color="transparent")
         bar.pack(fill="x", padx=22, pady=(0, 18))
         self.default_btn = None
         for text, value, style in reversed(list(buttons)):
-            colors = {"primary": dict(fg_color=T["accent"], hover_color=T["accent_hover"],
+            colors = {"primary": dict(fg_color=T.get("accent_fill", T["accent"]),
+                                      hover_color=T.get("accent_fill_hover", T["accent_hover"]),
                                       text_color=T["accent_text"], border_width=0),
-                      "danger": dict(fg_color=T["error"], hover_color="#e0485a",
+                      "danger": dict(fg_color=T["error"], hover_color=T.get("danger_hover", "#e0485a"),
                                      text_color="#FFFFFF", border_width=0)}.get(
-                style, dict(fg_color=T["control"], hover_color="#38345c", border_width=1,
+                style, dict(fg_color=T["control"], hover_color=T.get("hover", "#38345c"), border_width=1,
                             border_color=T["bezel"], text_color=T["text"]))
             b = ctk.CTkButton(bar, text=text, height=32, corner_radius=6, font=(FONT, 12,
                               "bold" if style in ("primary", "danger") else "normal"),
@@ -204,6 +257,11 @@ class ThemedDialog:
         self.win.protocol("WM_DELETE_WINDOW", lambda: self.close(self.cancel_value))
 
     def close(self, value):
+        if (value and self.entry is not None and self.entry_required
+                and not self.entry_var.get().strip()):
+            self.entry.configure(border_color=THEME["error"])   # a reason is required
+            self.entry.focus_set()
+            return
         self.value = value
         if self.entry is not None:
             self.text = self.entry_var.get() if value else None
