@@ -589,6 +589,98 @@ def parse_encoders(text):
     return encs
 
 
+VIDDEC_COMMAND = "viddec all get all"   # decoders; encoders answer "command not found"
+
+# Field names differ between firmware versions, so each value is looked up under
+# several likely names (first match wins).
+_DEC_FIELDS = {
+    "input": ("Stream", "Input Stream", "Source", "Input", "Stream ID"),
+    "state": ("State", "Status", "Decoder State"),
+    "format": ("Input Format", "Video Format", "Stream Format", "Format", "Codec"),
+    "resolution": ("Output Resolution", "Resolution", "Display Resolution", "Output Format"),
+    "fps": ("Output Frame Rate", "Frame Rate", "Decoded Frame Rate", "Display Frame Rate"),
+    "bitrate": ("Bitrate", "Input Bitrate", "Video Bitrate", "Received Bitrate"),
+    "dropped": ("Dropped Frames", "Skipped Frames", "Frames Dropped"),
+    "uptime": ("Up Time", "Uptime"),
+    "buffer": ("Buffering", "Buffer Level", "Latency"),
+}
+
+
+def parse_decoders(text):
+    """Parse `viddec <n|all> get all` (video decoders) into a list of dicts.
+
+    Built like the encoder parser, but the field names are matched loosely because they
+    have not been checked against every firmware. Each: id, name, input, state, format,
+    resolution, fps, bitrate_kbps, dropped, uptime, buffer, config, stats, and
+    health ("ok" | "no_input" | "stopped" | "error").
+    """
+    decs, cur, section = [], None, None
+    for raw in text.splitlines():
+        m = re.match(r"^(\s*)([^:]+?)\s*:\s*(.*)$", raw.rstrip())
+        if not m:
+            continue
+        indent, key, val = m.group(1), m.group(2).strip(), m.group(3).strip()
+        if not indent and re.fullmatch(r"(Video )?Decoder ID|ID", key):
+            cur = {"id": val, "name": "", "config": {}, "stats": {}}
+            decs.append(cur)
+            section = None
+            continue
+        if cur is None:
+            continue
+        if val == "" and key in ("Configuration", "Statistics", "Status"):
+            section = "config" if key == "Configuration" else "stats"
+            continue
+        val = val.strip('"')
+        if key == "Name" and section is None:
+            cur["name"] = val
+        else:
+            cur[section or "config"][key] = val
+
+    def pick(d, field):
+        for name in _DEC_FIELDS[field]:
+            for where in (d["stats"], d["config"]):
+                if where.get(name):
+                    return where[name]
+        return ""
+
+    for d in decs:
+        d.update({f: pick(d, f) for f in _DEC_FIELDS})
+        d["state"] = d["state"].upper()
+        d["bitrate_kbps"] = _num(d.pop("bitrate"))
+        d["fps"] = _num(d["fps"])
+        d["dropped"] = _num(d["dropped"])
+        st = d["state"]
+        if st in ("STOPPED", "", "DISABLED", "IDLE"):
+            d["health"] = "stopped"
+        elif "ERROR" in st or "FAIL" in st:
+            d["health"] = "error"
+        elif any(w in st for w in ("WAIT", "NO SIGNAL", "NO STREAM", "NO INPUT", "STARVED",
+                                   "BUFFERING", "STARTING", "UNDERRUN")):
+            d["health"] = "no_input"
+        else:
+            d["health"] = "ok"
+    return decs
+
+
+def config_only(text):
+    """Drop the Statistics blocks (counters, up times) from `... get all` output, leaving
+    the settings, so two backups taken at different times compare cleanly."""
+    out, skip = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if skip is not None:
+            if stripped and indent <= skip:
+                skip = None
+            else:
+                continue
+        if re.fullmatch(r"(Statistics|Status)\s*:", stripped):
+            skip = indent
+            continue
+        out.append(line.rstrip())
+    return "\n".join(out).strip() + "\n"
+
+
 # Lines of "haiversion" output worth showing so the tech can confirm the box.
 INFO_KEYS = re.compile(r"(card type|part number|serial|firmware|version|build|product|model)",
                        re.IGNORECASE)

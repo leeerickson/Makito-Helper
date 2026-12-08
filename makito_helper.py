@@ -15,12 +15,18 @@ import webbrowser
 import customtkinter as ctk
 from PIL import Image
 
+import fleet
+import monitor
+import ops
 import splash
 import ui_widgets as uw
 import win_extras
+from fleet import FleetMixin
+from monitor import MonitorMixin
+from ops import OpsMixin, load_policy
 from version import __version__
-from makito_ssh import (STREAM_COMMAND, VIDENC_COMMAND, parse_encoders, parse_streams,
-                        stream_summary,
+from makito_ssh import (STREAM_COMMAND, VIDENC_COMMAND, VIDDEC_COMMAND, parse_decoders,
+                        parse_encoders, parse_streams, stream_summary,
                         HostKeyChanged, HostKeyStore, MakitoError, MakitoSession,
                         cert_info, describe_cert, device_info_lines, ping_stats, is_ip, port_open, resolve_ip, reverse_dns,
                         run_commands, unreachable_message, wait_for_port,
@@ -60,6 +66,19 @@ DEFAULT_CONFIG = {
     "http_on_commands": ["service http start"],
     "http_off_commands": ["service http stop"],
     "web_url": "http://{ip}/",
+    "favorites": [],          # devices pinned to the top of the list
+    "viddec_command": "viddec all get all",   # decoder health (read-only)
+    "reboot_command": "reboot",               # sent by Reboot (the unit asks y/N; answered)
+    "reboot_wait_s": 420,      # how long to wait for a rebooted unit to answer SSH again
+    "ask_reason": True,        # ask for an optional reason on Stop stream / Reboot (logged)
+    "read_only": False,        # block stream stop/start and reboot (policy.json can force it)
+    "auto_check_minutes": 0,   # background checks every N minutes (0 = off)
+    "auto_check_scope": "all", # "all" | "favorites"
+    "notify_problems": True,   # Windows notification when a background check finds a new problem
+    "history_days": 14,        # stream history kept for the charts
+    "shared_list": "",         # path of a shared device list (CSV or JSON on a network share)
+    "backup_commands": ["haiversion", "stream all get all", "videnc all get all",
+                        "audenc all get all", "viddec all get all", "auddec all get all"],
 }
 
 def natural_key(text):
@@ -133,6 +152,8 @@ def load_config():
     cfg["recent_ips"] = list(cfg["recent_ips"])[:MAX_RECENT]
     cfg["devices"] = list(dict.fromkeys(list(cfg.get("devices") or []) + cfg["recent_ips"]))
     cfg["types"] = dict(cfg.get("types") or {})
+    cfg["favorites"] = list(cfg.get("favorites") or [])
+    cfg["backup_commands"] = list(cfg.get("backup_commands") or [])
     cfg["users"] = dict(cfg.get("users") or {})
     cfg["names"] = dict(cfg.get("names") or {})
     cfg["nicknames"] = dict(cfg.get("nicknames") or {})
@@ -408,7 +429,11 @@ class GroupEditor:
             self.load()
 
 
-class App:
+for _mod in (fleet, monitor, ops):
+    _mod.bind(sys.modules[__name__])   # the mixins use this module's THEME, dialogs, settings
+
+
+class App(FleetMixin, MonitorMixin, OpsMixin):
     """Two-pane window: device & group list on the left, the selection on the right."""
 
     def __init__(self, root, progress=None):
@@ -453,36 +478,14 @@ class App:
         self.show_pw = tk.BooleanVar()
         self.auto_off = tk.StringVar(value=self.cfg["auto_off"])
         self.status = tk.StringVar(value="Ready.")
-        self.secondary = dict(corner_radius=T["radius"], fg_color=T["control"], border_width=1,
-                              border_color=T["bezel"], hover_color=T["hover"],
-                              text_color=T["text"], text_color_disabled=THEME["faint"])
-        self.primary = dict(corner_radius=T["radius"], fg_color=T["accent_fill"],
-                            hover_color=T["accent_fill_hover"], text_color=T["accent_text"],
-                            text_color_disabled=T["disabled_on_accent"])
+        self.policy = load_policy()
 
-        step("Building the window", 0.25)
-        self.setup_tree_style()
-        self.build_header()
-        self.build_statusbar()
-        body = ctk.CTkFrame(root, fg_color="transparent")
-        body.pack(fill="both", expand=True)
-        body.columnconfigure(2, weight=1)
-        body.rowconfigure(0, weight=1)
-        step("Building the device list", 0.38)
-        self.build_sidebar(body)
-        tk.Frame(body, bg=THEME["display"], width=1).grid(row=0, column=1, sticky="ns")
-        step("Building the device panels", 0.5)
-        self.build_detail(body)
-
+        self.build_ui(step)
         step("Opening the log and saved SSH host keys", 0.62)
         self.logfile = win_extras.LogFile(data_dir())
         self.logfile.write(f"===== {APP_TITLE} started by {win_extras.who()} =====")
         self.host_keys = HostKeyStore(os.path.join(data_dir(), "known_hosts.json"))
         self.ip.trace_add("write", lambda *a: self.on_ip_changed())
-        self.toast = uw.Toast(root)
-        self.build_context_menu()
-        self.bind_shortcuts()
-        self.add_tooltips()
         step("Connecting to the Windows password store" if sys.platform.startswith("win")
              else "Connecting to the password store", 0.72)
         try:
@@ -497,14 +500,71 @@ class App:
         step("Restoring the last device", 0.95)
         self.update_active_title()
         self.tick()
+        self.start_monitor()
+        self.root.after(1500, lambda: self.sync_shared_list(quiet=True))
 
     # ---- building the window -------------------------------------------
+    def build_ui(self, step=lambda text, frac: None):
+        """Every widget in the window. Also run again to switch themes without a restart."""
+        T, root = THEME, self.root
+        self.secondary = dict(corner_radius=T["radius"], fg_color=T["control"], border_width=1,
+                              border_color=T["bezel"], hover_color=T["hover"],
+                              text_color=T["text"], text_color_disabled=THEME["faint"])
+        self.primary = dict(corner_radius=T["radius"], fg_color=T["accent_fill"],
+                            hover_color=T["accent_fill_hover"], text_color=T["accent_text"],
+                            text_color_disabled=T["disabled_on_accent"])
+        step("Building the window", 0.25)
+        self.setup_tree_style()
+        self.build_header()
+        self.build_statusbar()
+        body = ctk.CTkFrame(root, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(2, weight=1)
+        body.rowconfigure(0, weight=1)
+        step("Building the device list", 0.38)
+        self.build_sidebar(body)
+        tk.Frame(body, bg=THEME["display"], width=1).grid(row=0, column=1, sticky="ns")
+        step("Building the device panels", 0.5)
+        self.build_detail(body)
+        self.toast = uw.Toast(root)
+        self.build_context_menu()
+        self.bind_shortcuts()
+        self.add_tooltips()
+
+    def rebuild_ui(self):
+        """Apply a new theme in place: rebuild the widgets, keep devices, sessions and log."""
+        sel, tab, filt = self.sel, getattr(self, "tab", "Overview"), self.filter.get()
+        search = self.search_text()
+        for w in list(self.root.winfo_children()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._refresh_job = None
+        self.root.configure(fg_color=THEME["bg"])
+        uw.dark_titlebar(self.root)
+        self.build_ui()
+        self.filter.set(filt)
+        if search:
+            self.search_entry.insert(0, search)
+        self.refresh_sidebar(now=True)
+        if sel[0] == "device" and sel[1]:
+            self.select_device(sel[1])
+            self.show_tab(tab)
+        elif sel[0] == "group":
+            self.select_group(sel[1])
+        else:
+            self.go_home()
+        self.render_log()
+        self.refresh_buttons()
+        self.update_active_title()
     def build_header(self):
         T, root = THEME, self.root
         header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=70)
         header.pack(fill="x")
         header.pack_propagate(False)
         self.build_theme_picker(header)
+        self.build_tools_button(header)
         if (self.cfg.get("theme") or DEFAULT_THEME) == "haivision":
             self.build_header_haivision(header)
         else:
@@ -555,12 +615,13 @@ class App:
             return
         self.cfg["theme"] = key
         self._save_now()
-        if self.active:
-            messagebox.showinfo(APP_NAME, f"The {label} theme will be used the next time the app "
-                                          "starts. (It can't restart now without turning off "
-                                          "the devices that are on.)")
-            return
-        self.restart_app()
+        THEME.update(THEMES[key])
+        try:
+            self.rebuild_ui()
+        except Exception as exc:   # never leave a half-built window: fall back to a restart
+            self.logfile.write(f"Theme rebuild failed: {exc!r}")
+            if not self.active:
+                self.restart_app()
 
     def restart_app(self):
         """Start a fresh copy of the app and close this one (used to apply a new theme)."""
@@ -729,7 +790,7 @@ class App:
         se.bind("<KeyRelease>", lambda e: e.keysym != "Return" and self.refresh_sidebar())
         self.filter = tk.StringVar(value="All")
         self.filter_btn = ctk.CTkSegmentedButton(
-            side, values=["All", "Encoders", "Decoders"], variable=self.filter,
+            side, values=["All", "Encoders", "Decoders", "Problems"], variable=self.filter,
             command=lambda _: self.refresh_sidebar(now=True), height=28, font=(FONT, 12),
             fg_color=T["control"], selected_color=T["bezel"], selected_hover_color=T["bezel"],
             unselected_color=T["control"], unselected_hover_color=T["hover"],
@@ -967,6 +1028,7 @@ class App:
         self.ov_streams.tag_configure("warn", foreground=THEME["warn"])
         self.ov_streams.tag_configure("ok", foreground=THEME["ok"])
         self.ov_streams.tag_configure("idle", foreground=THEME["muted"])
+        uw.Tooltip(self.ov_streams, self.stream_tip, delay=500)
         self.ov_streams.bind("<<TreeviewSelect>>", lambda e: self.update_stream_buttons())
         self.ov_streams.bind("<Button-3>", self.on_stream_menu)
         self.ov_streams.bind("<Button-2>" if sys.platform == "darwin" else "<Control-Button-1>",
@@ -1302,8 +1364,8 @@ class App:
             return
         for ip in ips:
             win_extras.delete_password(ip, self.cfg["users"].get(ip, "admin"))
-            for key in ("recent_ips", "devices"):
-                if ip in self.cfg[key]:
+            for key in ("recent_ips", "devices", "favorites"):
+                if ip in self.cfg.get(key, []):
                     self.cfg[key].remove(ip)
             for members in self.cfg["groups"].values():
                 if ip in members:
@@ -1436,6 +1498,11 @@ class App:
             item(m, f"Check {n} devices", "activity", self.check_selected, "F5")
             m.add_separator()
             item(m, f"Copy {n} IP addresses", "copy", lambda: self.copy_text("\n".join(ips)))
+        fav = self.cfg.get("favorites", [])
+        pinned = all(ip in fav for ip in ips)
+        item(m, ("Unpin from top" if pinned else "Pin to top"), "star",
+             lambda: self.toggle_favorite(ips), color="amber")
+        self.add_ops_menu(m, ips)
         g = self.ctx_groups
         g.delete(0, "end")
         for name in sorted(self.cfg["groups"], key=natural_key):
@@ -1517,6 +1584,7 @@ class App:
         self.root.bind("<Delete>", delete)
         self.root.bind("<BackSpace>", delete)  # the Mac "delete" key
         self.root.bind("<Escape>", escape)
+        self.root.bind(f"<{mod}-g>", lambda e: (self.open_find_feed(), "break")[-1])
         self.dev_tree.bind("<Return>", enter)
         self.dev_tree.bind(f"<{mod}-a>", select_all)
 
@@ -1674,10 +1742,13 @@ class App:
     # ---- sidebar -------------------------------------------------------
     def filtered_devices(self):
         q = self.search_text().lower()
-        kind = {"Encoders": "Encoder", "Decoders": "Decoder"}.get(self.filter.get())
+        f = self.filter.get()
+        kind = {"Encoders": "Encoder", "Decoders": "Decoder"}.get(f)
         out = []
         for ip in self.known_devices():
             if kind and self.device_type(ip) != kind:
+                continue
+            if f == "Problems" and not self.device_problems(ip):
                 continue
             hay = " ".join([ip, self.cfg["names"].get(ip, ""),
                             self.cfg["nicknames"].get(ip, "")]).lower()
@@ -1685,10 +1756,43 @@ class App:
                 continue
             out.append(ip)
         col, desc = self.cfg.get("sort", ["name", False])
-        return sorted(out, key=self.sort_key(col), reverse=bool(desc))
+        out = sorted(out, key=self.sort_key(col), reverse=bool(desc))
+        fav = set(self.cfg.get("favorites", []))
+        return [ip for ip in out if ip in fav] + [ip for ip in out if ip not in fav]  # pinned first
+
+    def device_problems(self, ip):
+        """Short reasons this device needs a look (empty list = fine). Drives the Problems
+        filter and the fleet report."""
+        out = []
+        d = self.active.get(ip)
+        if d and d.get("error"):
+            out.append("HTTP switch failed")
+        text, level = self.stream_health(ip)
+        if level in ("bad", "warn"):
+            out.append("streams: " + text)
+        days = self.cert_days(ip)
+        if days is not None and days <= int(self.cfg.get("cert_warn_days", 30)):
+            out.append("certificate expired" if days < 0 else f"certificate {days} d")
+        net = self.cfg["net_info"].get(ip, {}).get("lines", [])
+        if net and net[0].startswith("HTTP ON") and not d:
+            out.append("HTTP left on")
+        return out
+
+    def toggle_favorite(self, ips):
+        fav = self.cfg.setdefault("favorites", [])
+        pin = any(ip not in fav for ip in ips)
+        for ip in ips:
+            if pin and ip not in fav:
+                fav.append(ip)
+            elif not pin and ip in fav:
+                fav.remove(ip)
+        self.save_soon()
+        self.refresh_sidebar(now=True)
 
     def device_dot(self, ip):
         T = THEME
+        if ip in getattr(self, "rebooting", {}):
+            return T["busy"]
         d = self.active.get(ip)
         if d:
             if d["state"] in ("starting", "stopping", "queued"):
@@ -1757,6 +1861,8 @@ class App:
         return ("\u26a0 " if warn else "") + f"{d} d"
 
     def device_state_text(self, ip):
+        if ip in getattr(self, "rebooting", {}):
+            return "rebooting\u2026"
         d = self.active.get(ip)
         if not d:
             return "off"
@@ -1775,10 +1881,13 @@ class App:
     def stream_health(self, ip):
         """(text, level) for the list: stream summary, overridden by a dead encoder input."""
         text, level = stream_summary(self.device_streams(ip))
-        encs = self.cfg["streams"].get(ip, {}).get("encoders", [])
-        bad = [e for e in encs if e["health"] in ("no_input", "error")]
+        data = self.cfg["streams"].get(ip, {})
+        bad = [e for e in data.get("encoders", []) if e["health"] in ("no_input", "error")]
         if bad:
             return ("no input" if bad[0]["health"] == "no_input" else "encoder error"), "bad"
+        bad = [d for d in data.get("decoders", []) if d["health"] in ("no_input", "error")]
+        if bad:
+            return ("no signal" if bad[0]["health"] == "no_input" else "decoder error"), "bad"
         return text, level
 
     def streams_text(self, ip):
@@ -1832,6 +1941,9 @@ class App:
         btns["All"].configure(text=f"All {len(devs)}")
         btns["Encoders"].configure(text=f"Encoders {enc}")
         btns["Decoders"].configure(text=f"Decoders {dec}")
+        nprob = sum(1 for ip in devs if self.device_problems(ip))
+        btns["Problems"].configure(text=f"Problems {nprob}",
+                                   text_color=THEME["error"] if nprob else THEME["text"])
 
         shown = self.filtered_devices()
         t = self.dev_tree
@@ -1844,8 +1956,10 @@ class App:
         self._selecting = True
         try:
             t.delete(*t.get_children())
+            fav = set(self.cfg.get("favorites", []))
             for ip in shown:
-                t.insert("", "end", iid=ip, text="  " + self.device_name(ip),
+                t.insert("", "end", iid=ip, text=("  \u2605 " if ip in fav else "  ")
+                         + self.device_name(ip),
                          image=self.device_image(ip), values=self.device_values(ip),
                          tags=self.device_tags(ip))
             t.yview_moveto(top)  # keep the scroll position
@@ -1867,7 +1981,10 @@ class App:
                                  (f", {on} on)" if on else ")"))
         if not shown:
             self.dev_empty.configure(text="No devices yet - click \uff0b Add device or "
-                                          "Import CSV\u2026" if not devs else "No matches.")
+                                          "Import CSV\u2026" if not devs else
+                                          "No problems found in the last checks." if
+                                          self.filter.get() == "Problems" and not
+                                          self.search_text() else "No matches.")
             self.dev_empty.place(relx=0.5, rely=0.3, anchor="center")
         else:
             self.dev_empty.place_forget()
@@ -2027,6 +2144,61 @@ class App:
                                    "HTTPS certificate expiry.")
         self.render_streams(ip)
 
+    def stream_tip(self, event):
+        """Full details of the stream / encoder row under the mouse (columns get cut off)."""
+        row = self.ov_streams.identify_row(event.y)
+        ip = self.sel_ip()
+        data = self.cfg["streams"].get(ip) if ip and row else None
+        if not data:
+            return None
+        kind, _, rid = row.partition(":")
+        pool = {"s": data.get("list", []), "e": data.get("encoders", []),
+                "d": data.get("decoders", [])}.get(kind, [])
+        x = next((i for i in pool if i["id"] == rid), None)
+        if not x:
+            return None
+        rate = x.get("bitrate_kbps")
+        rate = None if rate is None else (f"{rate / 1000:.2f} Mb/s" if rate >= 1000
+                                          else f"{rate:.0f} kb/s")
+        if kind == "s":
+            lines = [f"Stream {x['id']}  {x.get('name', '')}",
+                     f"State: {(x.get('state') or '?').title()}" +
+                     (f"  \u00b7  up {x['uptime']}" if x.get("uptime") else "")]
+            if x.get("address"):
+                lines.append(f"Destination: {x['address']}:{x.get('port', '')}")
+            lines.append("  \u00b7  ".join(v for v in (
+                x.get("encapsulation"), x.get("mode") and x["mode"].title(),
+                x.get("latency") and f"latency {x['latency']}",
+                x.get("aes") and f"AES {x['aes']}") if v))
+            if rate and x["health"] != "stopped":
+                lines.append(f"Bitrate: {rate}")
+            if x.get("rtt_ms") is not None and x["health"] != "stopped":
+                lines.append(f"RTT: {x['rtt_ms']:.0f} ms")
+            nums = [f"{lbl} {x[k]:.0f}" for k, lbl in (("srt_lost", "lost"), ("srt_dropped",
+                    "dropped"), ("lost", "lost"), ("reconnections", "reconnects"))
+                    if x.get(k) is not None and not (k == "lost" and x.get("srt_lost") is not None)]
+            if nums:
+                lines.append("Counters: " + ", ".join(nums))
+            if x.get("last_error"):
+                lines.append(f"Last error: {x['last_error']}" +
+                             (f"  ({x['error_when']})" if x.get("error_when") else ""))
+            lines.append("Right-click: start / stop / history")
+        else:
+            lines = [f"Video {'encoder' if kind == 'e' else 'decoder'} {x['id']}  {x.get('name', '')}",
+                     f"State: {(x.get('state') or '?').title()}"]
+            for k, lbl in (("input", "Input"), ("input_format", "Input format"),
+                           ("format", "Format"), ("resolution", "Resolution"),
+                           ("uptime", "Up time"), ("cc", "Captions"), ("buffer", "Buffer")):
+                if x.get(k):
+                    lines.append(f"{lbl}: {x[k]}")
+            if rate:
+                lines.append(f"Bitrate: {rate}")
+            for k, lbl in (("fps", "Frame rate"), ("load", "Load %"), ("dropped", "Dropped frames"),
+                           ("resets", "Resets")):
+                if x.get(k) is not None:
+                    lines.append(f"{lbl}: {x[k]:g}")
+        return "\n".join(l for l in lines if l)
+
     def render_streams(self, ip):
         t = self.ov_streams
         keep = t.selection()
@@ -2058,6 +2230,17 @@ class App:
                 src, "H.264 enc", state, r, "",
                 "" if e.get("dropped") is None else f"{e['dropped']:.0f}",
                 "  \u00b7  ".join(bits)), tags=(elevel.get(e["health"], "idle"),))
+        for d in data.get("decoders", []):
+            r = d.get("bitrate_kbps")
+            r = "" if r is None or d["health"] != "ok" else (
+                f"{r / 1000:.1f} Mb/s" if r >= 1000 else f"{r:.0f} kb/s")
+            bits = [x for x in (d.get("resolution"), f"{d['fps']:g} fps" if d.get("fps") else "",
+                                f"up {d['uptime']}" if d.get("uptime") else "") if x]
+            state = "No signal" if d["health"] == "no_input" else (d.get("state") or "").title()
+            t.insert("", "end", iid=f"d:{d['id']}", text=f"  \u25c0 Video dec {d['id']}", values=(
+                d.get("input") or "", d.get("format") or "decoder", state, r, "",
+                "" if d.get("dropped") is None else f"{d['dropped']:.0f}",
+                "  \u00b7  ".join(bits)), tags=(elevel.get(d["health"], "idle"),))
         for st in data["list"]:
             dest = f"{st['address']} : {st['port']}" if st.get("address") else ""
             kind = " ".join(x for x in (st.get("encapsulation", "").replace("TS-", ""),
@@ -2164,6 +2347,8 @@ class App:
 
     # ---- enable --------------------------------------------------------
     def on_open(self):
+        if not self.guard("http"):
+            return
         vals = self.inputs()
         if not vals:
             return
@@ -2568,6 +2753,8 @@ class App:
 
     def enable_many(self, members, name):
         """Switch HTTP on for many devices: queued, one password prompt, one summary."""
+        if not self.guard("http"):
+            return
         todo = [ip for ip in members if ip not in self.active]
         if not todo:
             self.set_status(f"All {name} are already on or in progress.", "idle")
@@ -2842,29 +3029,51 @@ class App:
             if d and d.get("ssh") and d["ssh"].alive():
                 session = d["ssh"]
         def read(sess):
+            extra = {}
+            info_cmd = (self.cfg.get("info_command") or "").strip()
+            if info_cmd:   # model / firmware / card type, so Check Status fills the Device card
+                try:
+                    lines = device_info_lines(sess.run([info_cmd], check_errors=False, show=False))
+                    if lines and not any("not found" in l.lower() for l in lines):
+                        extra["info"] = lines
+                except Exception:
+                    pass
+            text = " ".join(extra.get("info", [])).lower()
+            kind = ("Decoder" if "decoder" in text else "Encoder" if "encoder" in text
+                    else self.cfg["types"].get(ip, ""))
             out = sess.run([STREAM_COMMAND], check_errors=False, show=False)
-            enc = ""
-            if self.cfg["types"].get(ip) != "decoder":   # decoders have no videnc
+            enc = dec = ""
+            if kind != "Decoder":   # decoders have no videnc
                 enc = sess.run([VIDENC_COMMAND], check_errors=False, show=False)
-            return out, enc
+            if kind != "Encoder" and self.cfg.get("viddec_command", VIDDEC_COMMAND):
+                dec = sess.run([self.cfg.get("viddec_command", VIDDEC_COMMAND)],
+                               check_errors=False, show=False)
+            extra["decoders"] = parse_decoders(dec)
+            return out, enc, extra
 
         if session is not None:
-            out, enc = read(session)
+            out, enc, extra = read(session)
         else:
             user, pw = creds
             ssh = MakitoSession(ip, user, pw, port=int(self.cfg["ssh_port"]), log=lambda m: None,
                                 host_keys=self.host_keys)
             try:
-                out, enc = read(ssh)
+                out, enc, extra = read(ssh)
             finally:
                 ssh.close(quiet=True)
         streams = parse_streams(out)
         if not streams and "not found" in out.lower():
             raise MakitoError("This unit has no `stream` command.")
-        return streams, parse_encoders(enc)
+        return streams, parse_encoders(enc), extra
 
     def store_streams(self, ip, result):
-        streams, encoders = result
+        streams, encoders = result[:2]
+        extra = result[2] if len(result) > 2 else {}
+        if extra.get("info"):
+            self.cfg["device_info"][ip] = {"lines": extra["info"],
+                                           "time": time.strftime("%Y-%m-%d %H:%M")}
+        dkeep = ("id", "name", "input", "state", "format", "resolution", "fps", "bitrate_kbps",
+                 "dropped", "uptime", "buffer", "health")
         keep = ("id", "name", "address", "port", "encapsulation", "mode", "aes", "latency",
                 "state", "output", "uptime", "bitrate_kbps", "lost", "srt_lost", "srt_dropped",
                 "rtt_ms", "reconnections", "last_error", "error_when", "health")
@@ -2872,7 +3081,10 @@ class App:
                  "uptime", "fps", "bitrate_kbps", "dropped", "resets", "load", "cc", "health")
         self.cfg["streams"][ip] = {"list": [{k: st.get(k) for k in keep} for st in streams],
                                    "encoders": [{k: e.get(k) for k in ekeep} for e in encoders],
+                                   "decoders": [{k: d.get(k) for k in dkeep}
+                                                for d in extra.get("decoders", [])],
                                    "time": time.strftime("%Y-%m-%d %H:%M")}
+        self.record_history(ip)
 
     # ---- start / stop a stream -------------------------------------------------
     def selected_stream(self):
@@ -2893,6 +3105,12 @@ class App:
 
     def on_stream_menu(self, event):
         row = self.ov_streams.identify_row(event.y)
+        if row and row[:2] in ("e:", "d:"):
+            m = tk.Menu(self.root, **self.ctx_opts)
+            m.add_command(label="  History\u2026", image=uw.tk_icon("chart-line", "white", 14),
+                          compound="left", command=lambda: self.open_history(self.sel_ip(), row))
+            m.tk_popup(event.x_root, event.y_root)
+            return
         if not row or not row.startswith("s:"):
             return
         self.ov_streams.selection_set(row)
@@ -2909,6 +3127,9 @@ class App:
                       compound="left", command=lambda: self.on_stream_action("stop"),
                       state="disabled" if stopped else "normal")
         m.add_separator()
+        m.add_command(label=f"  History of stream {st['id']}\u2026",
+                      image=uw.tk_icon("chart-line", "white", 14), compound="left",
+                      command=lambda: self.open_history(self.sel_ip(), f"s:{st['id']}"))
         m.add_command(label="  Refresh streams", image=uw.tk_icon("refresh-cw", "white", 14),
                       compound="left", command=self.on_check_status)
         m.tk_popup(event.x_root, event.y_root)
@@ -2918,6 +3139,8 @@ class App:
         ip, st = self.sel_ip(), self.selected_stream()
         if not st or self.busy:
             return
+        if not self.guard("starting and stopping streams"):
+            return
         label = self.label_for(ip)
         what = f'stream {st["id"]} "{st.get("name", "")}"'
         if action == "stop":
@@ -2925,13 +3148,14 @@ class App:
             if st["health"] == "live" and st.get("bitrate_kbps"):
                 carrying = f", carrying {st['bitrate_kbps'] / 1000:.1f} Mb/s"
             dest = f" to {st['address']}:{st['port']}" if st.get("address") else ""
-            ok = messagebox.askyesno(
-                APP_NAME, f"Stop {what} on {label}?\n\nIt is {st.get('state', '').lower()}"
+            ok, reason = self.confirm_with_reason(
+                f"Stop {what} on {label}?\n\nIt is {st.get('state', '').lower()}"
                 f"{carrying}{dest}. Whoever receives it loses the feed until it is started "
-                "again.", yes="Stop stream", no="Cancel", danger=True)
+                "again.", "Stop stream", danger=True)
         else:
             ok = messagebox.askyesno(APP_NAME, f"Start {what} on {label}?",
                                      yes="Start stream", no="Cancel")
+            reason = ""
         if not ok:
             return
         creds = self.stream_creds(ip)
@@ -2942,7 +3166,8 @@ class App:
                 return
             creds = (user, pw)
         cmd = f"stream {st['id']} {action}"
-        self.log(f"{action.upper()} {what} requested by {win_extras.who()}", ip)
+        self.log(f"{action.upper()} {what} requested by {win_extras.who()}"
+                 + (f' - reason: "{reason}"' if reason else ""), ip)
         self.set_status(f"{'Stopping' if action == 'stop' else 'Starting'} {what} on {label} ...",
                         "busy")
 
@@ -2989,6 +3214,9 @@ class App:
                 out.append(f"video encoder {e['id']} ({e.get('input') or '?'}): no input signal")
             elif e["health"] == "error":
                 out.append(f"video encoder {e['id']}: {e.get('state', '').title()}")
+        for d in self.cfg["streams"].get(ip, {}).get("decoders", []):
+            if d["health"] in ("no_input", "error"):
+                out.append(f"video decoder {d['id']}: {(d.get('state') or '?').title()}")
         for st in self.device_streams(ip):
             if st["health"] in ("connecting", "error"):
                 why = st.get("state", "").title()
@@ -3100,7 +3328,9 @@ class App:
             return
         self.check_many(ips, f"all {len(ips)} saved devices")
 
-    def check_many(self, ips, label):
+    def check_many(self, ips, label, quiet=False):
+        """Check many devices at once. quiet=True (background checks): no pop-ups; new problems
+        are reported by background_done()."""
         if self.busy:
             return
         self.show_progress(0)
@@ -3156,7 +3386,7 @@ class App:
                     self.store_streams(ip, res["streams"])
                     for p in self.stream_problems(ip):
                         stream_issues.append(f"{self.label_for(ip)}: {p}")
-                else:
+                if not reachable:
                     unreachable.append(ip)
                 if res["http"] and ip not in self.active:
                     left_on.append(self.label_for(ip))
@@ -3164,6 +3394,10 @@ class App:
                     certs.append(f"{self.label_for(ip)}: {cert_line.split(': ', 1)[1]}")
             save_config(self.cfg)
             self.show_device_info(self.host())
+            if quiet:
+                self.background_done(left_on, certs, stream_issues, unreachable)
+                self.refresh_sidebar()
+                return
             warn = []
             def capped(items):
                 more = f"\n...and {len(items) - 20} more (see the Log tab)" if len(items) > 20 else ""
@@ -3252,7 +3486,18 @@ def selftest(report_path):
             try:
                 report["icons"] = all(uw.icon(n, c) is not None for n, c in
                                       [("power", "white"), ("globe", "white"),
-                                       ("triangle-alert", "red"), ("search", "muted")])
+                                       ("triangle-alert", "red"), ("search", "muted"),
+                                       ("wrench", "white"), ("chart-line", "white"),
+                                       ("archive", "white"), ("star", "amber")])
+                for opener in (app.open_firmware_report, app.open_find_feed,
+                               app.open_cert_helper, app.open_monitor_settings):
+                    opener()
+                root.update()
+                report["tool_windows"] = sum(1 for w in app._tool_wins.values()
+                                             if w.winfo_exists())
+                for w in app._tool_wins.values():
+                    w.destroy()
+                report["policy"] = app.policy
                 report["app_icon"] = os.path.exists(resource_path(os.path.join("assets", "app_icon.png")))
                 report["logo"] = hasattr(app, "logo_img")
                 kr = win_extras._kr().get_keyring()
@@ -3261,7 +3506,8 @@ def selftest(report_path):
                 report["data_dir"] = data_dir()
                 report["window"] = f"{root.winfo_width()}x{root.winfo_height()}"
                 report["ok"] = all(report[k] for k in ("icons", "app_icon", "logo",
-                                                        "password_store_ok"))
+                                                        "password_store_ok")) and \
+                    report["tool_windows"] == 4
             except Exception:
                 report["error"] = traceback.format_exc()
             root.destroy()

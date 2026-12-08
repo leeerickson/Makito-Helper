@@ -178,7 +178,7 @@ class ThemedDialog:
 
     def __init__(self, parent, app_name, message, title=None, subtitle=None, kind="info",
                  buttons=(("OK", True, "primary"),), mono=None, entry=False, default=None,
-                 cancel_value=None):
+                 cancel_value=None, entry_show="\u2022", entry_label=None, entry_required=False):
         T = THEME
         self.value = cancel_value
         self.cancel_value = cancel_value
@@ -222,13 +222,17 @@ class ThemedDialog:
                          anchor="w", justify="left", wraplength=400).pack(anchor="w",
                                                                            pady=(8 if title else 0, 0))
         self.entry = None
+        self.entry_required = entry_required
         if entry:
+            if entry_label:
+                ctk.CTkLabel(txt, text=entry_label, font=(FONT, 11), text_color=T["muted"],
+                             anchor="w").pack(anchor="w", pady=(10, 0))
             self.entry_var = tk.StringVar()
-            self.entry = ctk.CTkEntry(txt, textvariable=self.entry_var, show="•", height=34,
+            self.entry = ctk.CTkEntry(txt, textvariable=self.entry_var, show=entry_show, height=34,
                                       width=300, corner_radius=3, border_width=1,
                                       fg_color=T["input"], border_color=T["border"],
                                       text_color=T["text"], font=(FONT, 13))
-            self.entry.pack(anchor="w", pady=(10, 0))
+            self.entry.pack(anchor="w", pady=(4 if entry_label else 10, 0))
 
         bar = ctk.CTkFrame(self.win, fg_color="transparent")
         bar.pack(fill="x", padx=22, pady=(0, 18))
@@ -253,6 +257,11 @@ class ThemedDialog:
         self.win.protocol("WM_DELETE_WINDOW", lambda: self.close(self.cancel_value))
 
     def close(self, value):
+        if (value and self.entry is not None and self.entry_required
+                and not self.entry_var.get().strip()):
+            self.entry.configure(border_color=THEME["error"])   # a reason is required
+            self.entry.focus_set()
+            return
         self.value = value
         if self.entry is not None:
             self.text = self.entry_var.get() if value else None

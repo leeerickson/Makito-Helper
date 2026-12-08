@@ -1,0 +1,21 @@
+Decoder ID              : 1
+Name                    : "Video Decoder 1"
+Configuration:
+  Stream                : 4
+  Output                : SDI-1
+Statistics:
+  State                 : WORKING
+  Up Time               : 3h2m11s
+  Input Format          : H.264 1920x1080i59.94
+  Output Resolution     : 1920x1080i
+  Output Frame Rate     : 59.94
+  Bitrate               : 7,812 kbps
+  Dropped Frames        : 0
+
+Decoder ID              : 2
+Name                    : "Video Decoder 2"
+Configuration:
+  Stream                : 2
+Statistics:
+  State                 : WAITING FOR STREAM
+  Dropped Frames        : 14
