@@ -154,7 +154,8 @@ def save_config(cfg):
 
 # ---- Colors -------------------------------------------------------------
 # Change these to match your brand. Every color in the window comes from here.
-THEME = {
+THEMES = {}
+THEMES["streaming_idiot"] = {
     # Streaming Idiot plugin family (style guide v1, Dec 2026)
     "bg": "#23213d",          # plugin-ground: window background
     "header": "#1c1a33",      # header band (ground, a touch deeper)
@@ -180,7 +181,56 @@ THEME = {
     "busy": "#6fe3ff",        # status: switching (knob-ring cyan)
     "error": "#ff5c6c",       # status: problem
     "idle": "#6b6890",        # status: idle
+    # literals that used to be hard-coded
+    "hover": "#38345c",       # hover on secondary buttons / segments
+    "disabled_on_accent": "#5a5470",
+    "disabled_on_pill": "#7a6a5a",
+    "knob": "#d9d6ea",        # switch knob
+    "warn": "#ffb020",        # amber text (connecting streams)
+    "pill_bad_bg": "#45202c", "pill_ok_bg": "#1f3b33", "pill_info_bg": "#1d3a4a",
+    "side": "#23213d",        # left pane background
+    "danger_hover": "#e0485a",
+    "radius": 6,              # button corner radius
 }
+THEMES["haivision"] = {
+    # Haivision product UI (SRT Gateway / Makito web UI): charcoal panels, deep-blue
+    # navigation, Haivision blue for actions, green for streaming.
+    "bg": "#1b1e22",          # main work area
+    "header": "#111417",      # top bar
+    "display": "#15181c",     # inside panels and lists
+    "bezel": "#2e3339",       # panel frames
+    "control": "#24282d",     # buttons, inputs
+    "card": "#24282d",
+    "input": "#111417",
+    "border": "#363c43",
+    "divider": "#2a2f35",
+    "lavender": "#262b31",    # menus
+    "current": "#1b4f80",     # selected row
+    "text": "#FFFFFF",
+    "muted": "#9aa4ae",
+    "body": "#d3d8dd",
+    "faint": "#5f6973",
+    "accent": "#1e88e5",      # Haivision blue
+    "accent_hover": "#1873c4",
+    "accent_text": "#FFFFFF",
+    "pill": "#1e88e5",        # the main action is a plain blue button
+    "pill_hover": "#1873c4",
+    "ok": "#43b649",          # streaming green
+    "busy": "#f2b705",        # alert yellow
+    "error": "#e5484d",
+    "idle": "#5f6973",
+    "hover": "#30353b",
+    "disabled_on_accent": "#7e9cb8",
+    "disabled_on_pill": "#7e9cb8",
+    "knob": "#e3e7eb",
+    "warn": "#f2b705",
+    "pill_bad_bg": "#3b1d20", "pill_ok_bg": "#17331d", "pill_info_bg": "#13314d",
+    "side": "#0f2136",        # deep-blue navigation pane
+    "danger_hover": "#c93c41",
+    "radius": 3,
+}
+THEME_NAMES = {"streaming_idiot": "Streaming Idiot", "haivision": "Haivision"}
+THEME = dict(THEMES["streaming_idiot"])
 if sys.platform == "darwin":
     FONT, MONO = "Helvetica Neue", "Menlo"
 elif sys.platform.startswith("win"):
@@ -376,6 +426,7 @@ class App:
         self._selecting = False   # ignore tree events we caused ourselves
         self.multi = set()        # devices selected together in the list (Ctrl/Shift-click)
         self.lookup_job = None
+        THEME.update(THEMES.get(self.cfg.get("theme"), THEMES["streaming_idiot"]))
         T = THEME
 
         root.title(APP_TITLE)
@@ -396,12 +447,12 @@ class App:
         self.show_pw = tk.BooleanVar()
         self.auto_off = tk.StringVar(value=self.cfg["auto_off"])
         self.status = tk.StringVar(value="Ready.")
-        self.secondary = dict(corner_radius=6, fg_color=T["control"], border_width=1,
-                              border_color=T["bezel"], hover_color="#38345c",
+        self.secondary = dict(corner_radius=T["radius"], fg_color=T["control"], border_width=1,
+                              border_color=T["bezel"], hover_color=T["hover"],
                               text_color=T["text"], text_color_disabled=THEME["faint"])
-        self.primary = dict(corner_radius=6, fg_color=T["accent"],
+        self.primary = dict(corner_radius=T["radius"], fg_color=T["accent"],
                             hover_color=T["accent_hover"], text_color=T["accent_text"],
-                            text_color_disabled="#5a5470")
+                            text_color_disabled=T["disabled_on_accent"])
 
         self.setup_tree_style()
         self.build_header()
@@ -429,14 +480,89 @@ class App:
 
     # ---- building the window -------------------------------------------
     def build_header(self):
-        """SI plugin lockup: speed dashes, app icon, SI + NAME in the accent, version, byline."""
         T, root = THEME, self.root
         header = ctk.CTkFrame(root, fg_color=T["header"], corner_radius=0, height=70)
         header.pack(fill="x")
         header.pack_propagate(False)
+        self.build_theme_picker(header)
+        if self.cfg.get("theme") == "haivision":
+            self.build_header_haivision(header)
+        else:
+            self.build_header_si(header)
+        ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0).pack(fill="x")
+
+    def build_header_haivision(self, header):
+        """Haivision product lockup: wordmark over the product name, like SRT Gateway."""
+        T = THEME
+        lock = ctk.CTkFrame(header, fg_color="transparent")
+        lock.pack(side="left", padx=(22, 0), pady=(12, 10))
+        try:
+            img = Image.open(resource_path(os.path.join("assets", "haivision_logo.png")))
+            h = 12
+            self.logo_img = ctk.CTkImage(img, size=(int(img.width * h / img.height), h))
+            ctk.CTkLabel(lock, image=self.logo_img, text="", height=h).pack(anchor="w")
+        except Exception:
+            ctk.CTkLabel(lock, text="HAIVISION", font=(FONT, 10, "bold"),
+                         text_color=T["accent"], height=12).pack(anchor="w")
+        line = ctk.CTkFrame(lock, fg_color="transparent")
+        line.pack(anchor="w", pady=(2, 0))
+        ctk.CTkLabel(line, text="Makito Helper", font=(FONT, 22), text_color=T["text"],
+                     height=28).pack(side="left")
+        ctk.CTkLabel(line, text=f"  v{__version__}", font=(FONT, 10), text_color=T["muted"],
+                     height=28, anchor="s").pack(side="left", anchor="s", pady=(0, 4))
+        ctk.CTkLabel(header, text="Makito web UI on when you need it, off when you don't.",
+                     font=(FONT, 11), text_color=T["faint"]).pack(side="right", padx=20)
+
+    def build_theme_picker(self, header):
+        T = THEME
+        names = list(THEME_NAMES.values())
+        self.theme_var = tk.StringVar(
+            value=THEME_NAMES.get(self.cfg.get("theme"), THEME_NAMES["streaming_idiot"]))
+        box = ctk.CTkFrame(header, fg_color="transparent")
+        box.pack(side="right", padx=(0, 16))
+        ctk.CTkLabel(box, text="Theme", text_color=T["muted"], font=(FONT, 11)).pack(
+            side="left", padx=(0, 6))
+        ctk.CTkOptionMenu(box, values=names, variable=self.theme_var, width=140, height=26,
+                          corner_radius=3, font=(FONT, 12), fg_color=T["input"],
+                          button_color=T["border"], button_hover_color=T["accent"],
+                          text_color=T["text"], dropdown_fg_color=T["lavender"],
+                          dropdown_hover_color=T["current"], dropdown_text_color=T["text"],
+                          command=self.on_theme_changed).pack(side="left")
+
+    def on_theme_changed(self, label):
+        key = next(k for k, v in THEME_NAMES.items() if v == label)
+        if key == (self.cfg.get("theme") or "streaming_idiot"):
+            return
+        self.cfg["theme"] = key
+        self._save_now()
+        if self.active:
+            messagebox.showinfo(APP_NAME, f"The {label} theme will be used the next time the app "
+                                          "starts. (It can't restart now without turning off "
+                                          "the devices that are on.)")
+            return
+        self.restart_app()
+
+    def restart_app(self):
+        """Start a fresh copy of the app and close this one (used to apply a new theme)."""
+        import subprocess
+        if getattr(sys, "frozen", False):
+            args = [sys.executable] + sys.argv[1:]
+        else:
+            args = [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:]
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")  # new onefile extraction
+        try:
+            subprocess.Popen(args, env=env, close_fds=True)
+        except Exception as exc:
+            messagebox.showinfo(APP_NAME, f"Restart the app to use the new theme.\n\n({exc})")
+            return
+        self.root.destroy()
+
+    def build_header_si(self, header):
+        """SI plugin lockup: speed dashes, app icon, SI + NAME in the accent, version, byline."""
+        T = THEME
         dash = tk.Canvas(header, width=34, height=40, bg=T["header"], highlightthickness=0)
         dash.pack(side="left", padx=(16, 0))
-        for y, x0, w, c in ((12, 10, 20, T["accent"]), (20, 2, 26, "#f8b97a"), (28, 12, 18, T["accent"])):
+        for y, x0, w, c in ((12, 10, 20, T["accent"]), (20, 2, 26, T["pill"]), (28, 12, 18, T["accent"])):
             dash.create_line(x0, y, x0 + w, y, fill=c, width=4, capstyle="round")
         try:
             img = Image.open(resource_path(os.path.join("assets", "app_icon.png")))
@@ -457,7 +583,6 @@ class App:
                      text_color=T["muted"], height=12).pack(anchor="w")
         ctk.CTkLabel(header, text="Makito web UI on when you need it, off when you don't.",
                      font=(FONT, 11), text_color=T["faint"]).pack(side="right", padx=20)
-        ctk.CTkFrame(root, fg_color=T["divider"], height=1, corner_radius=0).pack(fill="x")
 
     def build_statusbar(self):
         T = THEME
@@ -564,7 +689,7 @@ class App:
 
     def build_sidebar(self, body):
         T = THEME
-        side = ctk.CTkFrame(body, fg_color="transparent", width=520)
+        side = ctk.CTkFrame(body, fg_color=T["side"], width=560)
         side.grid(row=0, column=0, sticky="nsew")
         side.grid_propagate(False)
         side.pack_propagate(False)
@@ -587,7 +712,7 @@ class App:
             side, values=["All", "Encoders", "Decoders"], variable=self.filter,
             command=lambda _: self.refresh_sidebar(now=True), height=28, font=(FONT, 12),
             fg_color=T["control"], selected_color=T["bezel"], selected_hover_color=T["bezel"],
-            unselected_color=T["control"], unselected_hover_color="#38345c",
+            unselected_color=T["control"], unselected_hover_color=T["hover"],
             text_color=T["text"], corner_radius=8)
         self.filter_btn.pack(fill="x", padx=14)
 
@@ -670,7 +795,7 @@ class App:
         self.dev_tree, dbar = self.make_tree(
             df, ("ip", "type", "streams", "cert", "state"),
             ("Device", "IP", "Type", "Streams", "Cert", "State"),
-            (114, 94, 44, 124, 60, 56), select="extended")
+            (130, 92, 44, 112, 56, 54), select="extended")
         self.dev_cols = {"#0": "name", "ip": "ip", "type": "type", "streams": "streams",
                          "cert": "cert", "state": "state"}
         for col, key in self.dev_cols.items():
@@ -707,7 +832,7 @@ class App:
         self.b_primary = ctk.CTkButton(acts, text="", height=38, width=230, corner_radius=19,
                                        font=xb(12), command=self.on_primary,
                                        fg_color=T["pill"], hover_color=T["pill_hover"],
-                                       text_color=T["accent_text"], text_color_disabled="#7a6a5a",
+                                       text_color=T["accent_text"], text_color_disabled=T["disabled_on_pill"],
                                        image=uw.icon("power", "navy", 16))
         self.b_primary.pack(side="left")
         self.b_disable = ctk.CTkButton(acts, text="Disable HTTP", height=36, width=130,
@@ -819,7 +944,7 @@ class App:
         self.ov_streams.pack(side="left", fill="both", expand=True)
         sbar.pack(side="right", fill="y")
         self.ov_streams.tag_configure("bad", foreground=THEME["error"])
-        self.ov_streams.tag_configure("warn", foreground="#ffb020")
+        self.ov_streams.tag_configure("warn", foreground=THEME["warn"])
         self.ov_streams.tag_configure("ok", foreground=THEME["ok"])
         self.ov_streams.tag_configure("idle", foreground=THEME["muted"])
         self.ov_streams.bind("<<TreeviewSelect>>", lambda e: self.update_stream_buttons())
@@ -864,7 +989,7 @@ class App:
         opts = ctk.CTkFrame(f, fg_color="transparent")
         opts.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 14))
         sw = dict(font=(FONT, 12), text_color=T["text"], fg_color=T["display"],
-                  progress_color=T["accent"], button_color="#d9d6ea", button_hover_color="#ffffff",
+                  progress_color=T["accent"], button_color=T["knob"], button_hover_color="#ffffff",
                   switch_width=38, switch_height=20)
         ctk.CTkSwitch(opts, text="Show password", variable=self.show_pw, onvalue=True, offvalue=False,
                       command=lambda: self.pw_entry.configure(
@@ -887,7 +1012,7 @@ class App:
         ctk.CTkSwitch(top, text="Show all devices", variable=self.log_all, onvalue=True,
                       offvalue=False, command=self.render_log, font=(FONT, 12),
                       text_color=T["text"], fg_color=T["display"], progress_color=T["accent"],
-                      button_color="#d9d6ea", button_hover_color="#ffffff", switch_width=38,
+                      button_color=T["knob"], button_hover_color="#ffffff", switch_width=38,
                       switch_height=20).pack(side="left")
         ctk.CTkButton(top, text="Open log folder", width=130, height=26, font=(FONT, 12),
                       image=uw.icon("folder-open", "white", 14),
@@ -1811,7 +1936,7 @@ class App:
                 left = f"  \xb7  auto-off {n // 60}:{n % 60:02d}"
             bad = d.get("error")
             self.d_pill.configure(text=f"  \u25cf  HTTP ON{left}  ",
-                                  fg_color="#45202c" if bad else "#1f3b33",
+                                  fg_color=THEME["pill_bad_bg"] if bad else THEME["pill_ok_bg"],
                                   text_color=T["error"] if bad else T["ok"])
             self.b_primary.configure(text="OPEN WEB PAGE", state="normal",
                                      image=uw.icon("globe", "navy", 16))
@@ -1819,7 +1944,7 @@ class App:
         elif state in ("starting", "stopping", "queued"):
             word = {"starting": "Turning on\u2026", "stopping": "Turning off\u2026",
                     "queued": "Queued\u2026"}[state]
-            self.d_pill.configure(text=f"  \u25cf  {word}  ", fg_color="#1d3a4a",
+            self.d_pill.configure(text=f"  \u25cf  {word}  ", fg_color=THEME["pill_info_bg"],
                                   text_color=T["busy"])
             self.b_primary.configure(text=word.upper(), state="disabled")
             self.b_disable.configure(state="disabled")

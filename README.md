@@ -12,6 +12,15 @@ The app follows the **Streaming Idiot style guide** (SI plugin family): the purp
 
 Bundled assets: Inter (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
 
+## Themes
+
+Pick a theme from the **Theme** menu at the top right:
+
+- **Streaming Idiot** - the SI broadcast-tools look (navy, golden yellow, peach action pill).
+- **Haivision** - styled like Haivision's own product UIs (SRT Gateway, Makito web UI): charcoal panels, a deep-blue device pane, Haivision-blue buttons and the Haivision wordmark.
+
+The app restarts to apply it (if devices are on, it waits until the next start so their HTTP sessions aren't cut). The choice is saved as `theme` in `makito_helper.json` (`streaming_idiot` or `haivision`).
+
 ## How it works
 
 The window has two panes:
@@ -121,6 +130,7 @@ The app saves `makito_helper.json` next to the exe (or in `%APPDATA%\MakitoHelpe
 | `cert_warn_days` | `30` | Warn when the HTTPS certificate expires within this many days |
 | `max_parallel` | `8` | How many devices are switched on at the same time; the rest wait in a queue (Enable Group, many enables) |
 | `check_parallel` | `32` | How many devices Check All / Disable Group check at the same time (16 when it also logs in to read streams) |
+| `theme` | `streaming_idiot` | `streaming_idiot` or `haivision` (also on the Theme menu) |
 | `check_streams` | `true` | Check All also reads streams and encoders on devices with a saved password |
 
 If your firmware uses different commands (for example, if it needs `service http enable` as well), add them to the lists.

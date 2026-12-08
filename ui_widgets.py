@@ -47,7 +47,7 @@ def load_fonts():
     return False
 
 
-def dark_titlebar(window, caption="#23213d"):
+def dark_titlebar(window, caption=None):
     """Ask Windows to draw this window's title bar dark (and in our colour on Win 11)."""
     if not sys.platform.startswith("win"):
         return
@@ -59,6 +59,7 @@ def dark_titlebar(window, caption="#23213d"):
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (newer / older Windows 10)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), 4) == 0:
                 break
+        caption = caption or THEME.get("bg", "#23213d")
         r, g, b = (int(caption[i:i + 2], 16) for i in (1, 3, 5))
         color = ctypes.c_int(r | (g << 8) | (b << 16))  # COLORREF 0x00BBGGRR
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)  # Win 11
@@ -93,12 +94,31 @@ def style_window(window):
 _icon_cache = {}
 
 
+THEMED_ICON = {"accent": "accent", "navy": "accent_text"}   # follow the current theme
+
+
+def _icon_image(name, color):
+    """PIL image of a bundled icon. 'accent' / 'navy' (and any '#rrggbb') are tinted from
+    the white icon at run time so they match whichever theme is active."""
+    hexcol = THEME.get(THEMED_ICON[color]) if color in THEMED_ICON else None
+    if color.startswith("#"):
+        hexcol = color
+    if hexcol:
+        white = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_white.png")))
+        white = white.convert("RGBA")
+        rgb = tuple(int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+        img = Image.new("RGBA", white.size, rgb + (0,))
+        img.putalpha(white.getchannel("A"))
+        return img
+    return Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+
+
 def icon(name, color="white", size=16):
     """CTkImage of a bundled Lucide icon, e.g. icon("power", "white")."""
-    key = (name, color, size)
+    key = (name, color, size, THEME.get("accent"))
     if key not in _icon_cache:
         try:
-            img = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+            img = _icon_image(name, color)
             _icon_cache[key] = ctk.CTkImage(light_image=img, dark_image=img, size=(size, size))
         except Exception:
             _icon_cache[key] = None
@@ -107,11 +127,11 @@ def icon(name, color="white", size=16):
 
 def tk_icon(name, color="white", size=16):
     """Plain tk.PhotoImage (for tk.Menu items)."""
-    key = ("tk", name, color, size)
+    key = ("tk", name, color, size, THEME.get("accent"))
     if key not in _icon_cache:
         try:
             from PIL import ImageTk
-            img = Image.open(resource_path(os.path.join("assets", "icons", f"{name}_{color}.png")))
+            img = _icon_image(name, color)
             _icon_cache[key] = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
         except Exception:
             _icon_cache[key] = None
@@ -188,9 +208,9 @@ class ThemedDialog:
         for text, value, style in reversed(list(buttons)):
             colors = {"primary": dict(fg_color=T["accent"], hover_color=T["accent_hover"],
                                       text_color=T["accent_text"], border_width=0),
-                      "danger": dict(fg_color=T["error"], hover_color="#e0485a",
+                      "danger": dict(fg_color=T["error"], hover_color=T.get("danger_hover", "#e0485a"),
                                      text_color="#FFFFFF", border_width=0)}.get(
-                style, dict(fg_color=T["control"], hover_color="#38345c", border_width=1,
+                style, dict(fg_color=T["control"], hover_color=T.get("hover", "#38345c"), border_width=1,
                             border_color=T["bezel"], text_color=T["text"]))
             b = ctk.CTkButton(bar, text=text, height=32, corner_radius=6, font=(FONT, 12,
                               "bold" if style in ("primary", "danger") else "normal"),
