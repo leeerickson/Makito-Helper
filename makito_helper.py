@@ -812,7 +812,7 @@ class App:
 
         label("IP address or DNS name", 0, 0)
         label("Nickname (optional)", 0, 1)
-        self.ip_entry = entry(1, 0, textvariable=self.ip, placeholder_text="e.g. 10.234.104.251")
+        self.ip_entry = entry(1, 0, textvariable=self.ip, placeholder_text="e.g. 10.10.20.11")
         self.ip_entry.bind("<Return>", lambda e: self.on_open())
         nick = entry(1, 1, textvariable=self.nick,
                      placeholder_text='e.g. "Studio B encoder" or "Truck 3"')

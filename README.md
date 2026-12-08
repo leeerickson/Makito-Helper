@@ -74,9 +74,9 @@ Click **Import CSV...** (bottom of the device list). The file needs a header row
 
 ```
 ip,nickname,username,groups,type
-10.234.104.251,Studio B encoder,admin,Studio B;Control Room,Encoder
+10.10.20.11,Studio B encoder,admin,Studio B;Control Room,Encoder
 cpenc7.example.com,Truck 3,admin,Trucks,Encoder
-10.234.104.30,Control Rm decoder,admin,Control Room,Decoder
+10.10.20.30,Control Rm decoder,admin,Control Room,Decoder
 ```
 
 | Column | Meaning |
