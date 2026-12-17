@@ -32,8 +32,8 @@ from makito_ssh import (STREAM_COMMAND, VIDENC_COMMAND, VIDDEC_COMMAND, parse_de
                         run_commands, unreachable_message, wait_for_port,
                         wait_for_port_closed)
 
-APP_NAME = "Makito Helper"
-APP_TITLE = f"SI {APP_NAME} v{__version__}"
+APP_NAME = "SI Makito Helper"
+APP_TITLE = f"{APP_NAME} v{__version__}"
 messagebox = uw.Dialogs(APP_NAME)   # dark, themed replacements for tkinter.messagebox
 MAX_RECENT = 10
 
@@ -254,7 +254,7 @@ THEMES["haivision"] = {
     "radius": 4,
 }
 THEME_NAMES = {"streaming_idiot": "Streaming Idiot", "haivision": "Haivision"}
-DEFAULT_THEME = "haivision"
+DEFAULT_THEME = "streaming_idiot"   # the shared Broadcast Tools look; Haivision stays as an option
 THEME = dict(THEMES[DEFAULT_THEME])
 if sys.platform == "darwin":
     FONT, MONO = "Helvetica Neue", "Menlo"
@@ -263,11 +263,20 @@ elif sys.platform.startswith("win"):
 else:
     FONT, MONO = "DejaVu Sans", "DejaVu Sans Mono"
 FONT_SEMI = FONT_XB = FONT   # Inter SemiBold / ExtraBold once the bundled fonts load
+FONT_BRAND = None            # Bai Jamjuree SemiBold: the SI wordmark face shared by every tool
 
 
 def xb(size):
     """Heavy heading font: Inter ExtraBold, or the regular face in bold as a fallback."""
     return (FONT_XB, size) if FONT_XB != FONT else (FONT, size, "bold")
+
+
+def brand(size):
+    """The SI wordmark face (Bai Jamjuree SemiBold, as in the SI plugins), else the heading font."""
+    if not FONT_BRAND:
+        return xb(size)
+    # Windows lists the SemiBold file as its own family; elsewhere ask the family for bold
+    return (FONT_BRAND, size) if FONT_BRAND.endswith("SemiBold") else (FONT_BRAND, size, "bold")
 uw.THEME = THEME
 
 
@@ -639,24 +648,21 @@ class App(FleetMixin, MonitorMixin, OpsMixin):
         self.root.destroy()
 
     def build_header_si(self, header):
-        """SI plugin lockup: speed dashes, app icon, SI + NAME in the accent, version, byline."""
+        """SI lockup: the emblem (its speed streaks are part of the icon), SI + NAME in the accent,
+        version, byline. The same lockup every Broadcast Tools app uses."""
         T = THEME
-        dash = tk.Canvas(header, width=34, height=40, bg=T["header"], highlightthickness=0)
-        dash.pack(side="left", padx=(16, 0))
-        for y, x0, w, c in ((12, 10, 20, T["accent"]), (20, 2, 26, T["pill"]), (28, 12, 18, T["accent"])):
-            dash.create_line(x0, y, x0 + w, y, fill=c, width=4, capstyle="round")
         try:
             img = Image.open(resource_path(os.path.join("assets", "app_icon.png")))
-            self.logo_img = ctk.CTkImage(img, size=(44, 44))
-            ctk.CTkLabel(header, image=self.logo_img, text="").pack(side="left", padx=(4, 12))
+            self.logo_img = ctk.CTkImage(img, size=(52, 52))
+            ctk.CTkLabel(header, image=self.logo_img, text="").pack(side="left", padx=(12, 6))
         except Exception:
             pass  # icon missing - lockup still works without it
         lock = ctk.CTkFrame(header, fg_color="transparent")
         lock.pack(side="left", pady=(10, 8))
         line = ctk.CTkFrame(lock, fg_color="transparent")
         line.pack(anchor="w")
-        ctk.CTkLabel(line, text="SI", font=xb(22), text_color=T["text"], height=26).pack(side="left")
-        ctk.CTkLabel(line, text=" MAKITO HELPER", font=xb(22), text_color=T["accent"],
+        ctk.CTkLabel(line, text="SI", font=brand(23), text_color=T["text"], height=26).pack(side="left")
+        ctk.CTkLabel(line, text=" MAKITO HELPER", font=brand(23), text_color=T["accent"],
                      height=26).pack(side="left")
         ctk.CTkLabel(line, text=f" v{__version__}", font=(FONT_SEMI, 10), text_color=T["muted"],
                      height=26, anchor="n").pack(side="left", anchor="n", pady=(2, 0))
@@ -3547,8 +3553,12 @@ def selftest(report_path):
 
 def use_bundled_fonts(root):
     """Switch the UI to the bundled Inter (Streaming Idiot plugin type) when it loaded."""
-    global FONT, FONT_SEMI, FONT_XB
+    global FONT, FONT_SEMI, FONT_XB, FONT_BRAND
     fams = set(tkfont.families(root))
+    for name in ("Bai Jamjuree SemiBold", "Bai Jamjuree"):
+        if name in fams:
+            FONT_BRAND = name
+            break
     if "Inter" in fams:
         FONT = "Inter"
         FONT_SEMI = "Inter SemiBold" if "Inter SemiBold" in fams else "Inter"

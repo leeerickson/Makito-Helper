@@ -8,9 +8,9 @@ A small Windows app that turns on the web interface of a Haivision Makito, opens
 
 ## Look and feel
 
-The app follows the **Streaming Idiot style guide** (SI plugin family): the purple-navy plugin ground, near-black glass display panels in a bevelled frame, the SI header lockup (speed dashes, app icon, **SI** + **MAKITO HELPER** in the accent, *by Streaming Idiot*), and **Inter** for all text. Makito Helper's accent is golden yellow (`#ffd23f`), chosen to sit clear of the other SI accents; its one loud moment is the peach-to-gold **ENABLE HTTP & OPEN** action pill. Status colours: green = on, cyan = switching, red = problem. All colours are in `THEME` at the top of `makito_helper.py`.
+The app follows the **Streaming Idiot style guide** (SI plugin family), the look shared by every Broadcast Tools app, and it is now the default theme (Haivision stays in the Theme menu): the purple-navy plugin ground, near-black glass display panels in a bevelled frame, the SI header lockup (the SI emblem with its speed streaks, **SI** + **MAKITO HELPER** in the accent in Bai Jamjuree SemiBold, *by Streaming Idiot*), and **Inter** for all other text. Makito Helper's accent is golden yellow (`#ffd23f`); its icon is the shared SI emblem (tilted yellow-to-gold tile, speed streaks, white power symbol), one of the Broadcast Tools icon family where each tool has its own colours and symbol. Its one loud moment is the peach-to-gold **ENABLE HTTP & OPEN** action pill. Status colours: green = on, cyan = switching, red = problem. All colours are in `THEME` at the top of `makito_helper.py`.
 
-Bundled assets: Inter (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
+Bundled assets: Inter and Bai Jamjuree (SIL Open Font License, `assets/fonts/`) and Lucide icons (ISC, `assets/icons/`).
 
 ## Startup
 
