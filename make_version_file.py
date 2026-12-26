@@ -9,11 +9,11 @@ text = f"""VSVersionInfo(
                     fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('FileDescription', 'Makito Helper - enable/disable Makito HTTP over SSH'),
+      StringStruct('FileDescription', 'SI Makito Helper - enable/disable Makito HTTP over SSH'),
       StringStruct('FileVersion', '{__version__}'),
       StringStruct('InternalName', 'MakitoHelper'),
       StringStruct('OriginalFilename', 'MakitoHelper.exe'),
-      StringStruct('ProductName', 'Makito Helper'),
+      StringStruct('ProductName', 'SI Makito Helper'),
       StringStruct('ProductVersion', '{__version__}')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
